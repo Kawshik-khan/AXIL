@@ -2364,3 +2364,51 @@ gateway secrets in the server environment.
 ### Consequences
 - A lost IPN no longer means a paid workspace stays locked, once an operator runs the check. No schedule runs it yet.
 - Stub-tested only, like the rest of ADR-123: the Transaction Query API has not been called against SSLCommerz.
+
+## ADR-130: Mobile App Sessions (Access Token + Rotating Refresh Token)
+
+**Date:** 2026-11-30 · **Status:** Accepted
+
+### Context
+An owner app (React Native + Expo) is planned: overview, Ask your shop, alerts, approvals, scheduled reports. The web
+session is a 7-day JWT in an httpOnly cookie, and the only revocation is "sign out everywhere" (session_version bump).
+A phone needs to stay signed in for weeks, be signed out on its own when lost, and never rely on a cookie.
+
+### Decision
+- **Two tokens.** Sign-in returns a 15-minute access token (audience `commerceos:mobile`, claims as the web session
+  plus `sid`) and a refresh token `mse_<24 hex>.<48 base64url>`. The access token is honoured only from the
+  `Authorization: Bearer` header (`resolveCallerContext`), never from the cookie, and on every request its session must
+  still be live (`mobileSessionUsable`): revoking a phone stops it at once, not in 15 minutes.
+- **Same checks as the web.** `AuthService.authenticatePassword` / `authenticateMfa` hold the password and authenticator
+  steps and issue nothing; the web (cookie) and mobile (tokens) paths start their own session from them. Sign-in uses the
+  web's per-account rate-limit keys, so the web and app share one guessing budget. Audited as `USER_LOGIN` with
+  `channel: "mobile"`.
+- **One record per phone** (`mobile_sessions`, a JSONB document collection, so no migration): device name, platform,
+  app version, the membership it signed in with, a random `secret_seed`, a `generation` counter, the session_version
+  at sign-in, 30-day idle and 90-day absolute expiry. The refresh token is `mse_<id>.<generation>.<secret>` where the
+  secret is `keyedDigest("mobile-refresh", id:generation:seed)` (HMAC with a key derived from
+  CREDENTIALS_ENCRYPTION_KEY), so no secret is stored and a genuine token of any earlier generation can be recognised.
+  Trade-off: a copy of the database together with that key could mint refresh tokens (the key alone already protects
+  every stored credential). At most 10 live phones per user per workspace; the least recently used is ended
+  (`REPLACED`, audited).
+- **Rotation with reuse detection.** Every refresh moves to the next generation and re-checks user, membership (the
+  same membership record: a member removed and invited again stays signed out, `ACCESS_REMOVED`), workspace and
+  session_version. A genuine token of an earlier generation presented again, however old, ends the session
+  (`REFRESH_REUSE`, audited `MOBILE_SESSION_REUSE_DETECTED`; both kept with `keepEvenIfRequestFails` although the
+  response is 401). The generation replaced in the last 30 seconds answers 409 `REFRESH_IN_PROGRESS` instead, so two
+  refresh calls racing on one phone don't sign it out. A token that isn't genuine gets the same plain 401 whether or not
+  the session exists or has ended, and ends nothing; only such refused attempts are counted per session (30 per 15
+  minutes), so someone who knows a session id can't use up the real phone's allowance.
+- **Signing out.** `POST /auth/mobile/logout` (this phone), `DELETE /auth/mobile/sessions/{id}` (one of the caller's
+  own phones in this workspace; anything else 404), "sign out everywhere" (also marks phones revoked). Like
+  revoke-all, these act on the caller's own sessions and need no permission: an exception to "every mutation calls
+  `assertCan`" that applies only to routes ending the caller's own sessions. They also stay usable while the platform
+  has the workspace paused (kill switch), so a pause never keeps a lost phone signed in.
+- Ended sessions are purged 30 days after they end (RetentionService).
+
+### Consequences
+- The app can be built against `/api/v1` as it is: every route already takes the Bearer header.
+- A role change applies to the next request (the context reads the membership each time); a password change does not
+  end phones unless the user also signs out everywhere (same as the web today).
+- Push devices (plan phase 2) will hang off `mobile_sessions`, so signing a phone out can also stop its push.
+- Not yet exercised against a running server by `scripts/smoke-security.mjs`; no app exists yet.

@@ -10,6 +10,7 @@ import {
   verifyPlatformSessionToken,
   verifyStepUpToken,
   WORKSPACE_STEP_UP_PREFIX,
+  verifyMobileAccessToken,
 } from "@/lib/security";
 import { AuthService } from "@/domains/auth/service";
 import {
@@ -155,9 +156,10 @@ export async function extractRequestContext(request: Request): Promise<RequestCo
     }
   }
 
-  // Enforced platform controls (FX-34): a paused workspace can still read, but changes nothing
-  if (mutating) assertNotKilled(context.tenant.id);
   const path = new URL(request.url).pathname;
+  // Enforced platform controls (FX-34): a paused workspace can still read, but changes nothing, except signing its own
+  // sessions out: a pause must never keep a lost phone signed in (ADR-130)
+  if (mutating && !SIGN_OUT_PATHS.some((p) => p.test(path))) assertNotKilled(context.tenant.id);
   // Paywall (ADR-125): a workspace from the public sign-up can only finish setup and pay until its plan is paid. A
   // platform operator's support session is not the workspace using the product, so it is never held back.
   WorkspaceAccessService.assertAllowed(context.tenant.id, path, { bypass: Boolean(impersonated?.impersonation) });
@@ -173,6 +175,13 @@ export async function extractRequestContext(request: Request): Promise<RequestCo
   return context;
 }
 
+/** Routes that only end the caller's own sessions. They stay usable while the platform has the workspace paused. */
+const SIGN_OUT_PATHS: RegExp[] = [
+  /^\/api\/v1\/auth\/mobile\/logout\/?$/,
+  /^\/api\/v1\/auth\/mobile\/sessions\/[^/]+\/?$/,
+  /^\/api\/v1\/auth\/sessions\/revoke-all\/?$/,
+];
+
 /** Experimental modules behind platform feature flags (FX-34 step 4). No flag defined means not gated. */
 const GATED_MODULES: Array<[string, string]> = [
   ["/api/v1/autonomous/", "autonomous"],
@@ -186,6 +195,9 @@ async function resolveCallerContext(request: Request, requestId: string): Promis
   const authHeader = request.headers.get("authorization");
   if (authHeader && authHeader.startsWith("Bearer ")) {
     token = authHeader.substring(7);
+    // The mobile app (ADR-130): its access token is honoured from this header only, never from a cookie
+    const mobile = await verifyMobileAccessToken(token);
+    if (mobile) return AuthService.resolveMobileRequestContext(mobile, requestId);
   }
 
   // Check Cookie if header is missing

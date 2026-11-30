@@ -26,6 +26,7 @@ import type {
 import { ConnectorConfigRecord, ConnectionResource, EXCLUSIVE_RESOURCE_KINDS, type ConnectionResourceKind } from "@/types/connector";
 import type { NotificationSettingsRecord } from "@/types/notifications";
 import type { OwnerAlertRecord, OwnerAssistantTurnRecord } from "@/types/owner-assistant";
+import type { MobileSessionRecord } from "@/types/mobile-auth";
 import {
   NetworkDeliveryReputationRecord,
   OrderRtoEvaluationRecord,
@@ -478,6 +479,7 @@ export interface DatabaseSchema {
   notification_settings: NotificationSettingsRecord[];
   owner_assistant_turns: OwnerAssistantTurnRecord[];
   owner_alerts: OwnerAlertRecord[];
+  mobile_sessions: MobileSessionRecord[];
   csp_reports: CspReportRecord[];
   agent_tool_calls: AgentToolCallRecord[];
   agent_prompts: AgentPrompt[];
@@ -1427,6 +1429,7 @@ export class CommerceDatabase {
       notification_settings: parsed.notification_settings || [],
       owner_assistant_turns: parsed.owner_assistant_turns || [],
       owner_alerts: parsed.owner_alerts || [],
+      mobile_sessions: parsed.mobile_sessions || [],
       csp_reports: parsed.csp_reports || [],
       agent_tool_calls: parsed.agent_tool_calls || [],
       agent_prompts: parsed.agent_prompts || [],
@@ -1748,6 +1751,7 @@ export class CommerceDatabase {
       notification_settings: [],
       owner_assistant_turns: [],
       owner_alerts: [],
+      mobile_sessions: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],
@@ -6631,6 +6635,57 @@ export class CommerceDatabase {
     return removed;
   }
 
+  // ---- Mobile app sessions (ADR-130)
+  public createMobileSession(session: MobileSessionRecord): MobileSessionRecord {
+    this.data.mobile_sessions.push(session);
+    this.persist(["mobile_sessions"]);
+    return session;
+  }
+
+  /** By id alone: a refresh request carries no session yet. Callers check the user and tenant on the record. */
+  public findMobileSession(id: string): MobileSessionRecord | undefined {
+    return this.data.mobile_sessions.find((s) => s.id === id);
+  }
+
+  public updateMobileSession(tenantId: string, id: string, patch: Partial<MobileSessionRecord>): MobileSessionRecord | undefined {
+    const idx = this.data.mobile_sessions.findIndex((s) => s.tenant_id === tenantId && s.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, user_id: _user, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _user; void _created;
+    this.data.mobile_sessions[idx] = { ...this.data.mobile_sessions[idx], ...rest };
+    this.persist(["mobile_sessions"]);
+    return this.data.mobile_sessions[idx];
+  }
+
+  /** Every session record of one user in one workspace, revoked and expired ones included. */
+  public getMobileSessionsForUser(tenantId: string, userId: string): MobileSessionRecord[] {
+    return this.data.mobile_sessions.filter((s) => s.tenant_id === tenantId && s.user_id === userId);
+  }
+
+  /** Marks every live session of a user (all workspaces) revoked. Returns how many changed. */
+  public revokeMobileSessionsForUser(userId: string, reason: MobileSessionRecord["revoked_reason"], at = new Date().toISOString()): number {
+    let changed = 0;
+    this.data.mobile_sessions = this.data.mobile_sessions.map((s) => {
+      if (s.user_id !== userId || s.revoked_at) return s;
+      changed++;
+      return { ...s, revoked_at: at, revoked_reason: reason };
+    });
+    if (changed) this.persist(["mobile_sessions"]);
+    return changed;
+  }
+
+  /** Removes sessions that ended (revoked or past their absolute expiry) before the cutoff. */
+  public purgeMobileSessions(cutoff: string): number {
+    const before = this.data.mobile_sessions.length;
+    this.data.mobile_sessions = this.data.mobile_sessions.filter((s) => {
+      const ended = s.revoked_at ?? (s.absolute_expires_at < s.idle_expires_at ? s.absolute_expires_at : s.idle_expires_at);
+      return ended >= cutoff;
+    });
+    const removed = before - this.data.mobile_sessions.length;
+    if (removed) this.persist(["mobile_sessions"]);
+    return removed;
+  }
+
   // ---- Scheduled job runs (FX-99 Part B), platform scope
   public findJobRun(id: string): JobRunRecord | undefined {
     return this.data.job_runs.find((r) => r.id === id);
@@ -9911,6 +9966,7 @@ export class CommerceDatabase {
       notification_settings: [],
       owner_assistant_turns: [],
       owner_alerts: [],
+      mobile_sessions: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],
