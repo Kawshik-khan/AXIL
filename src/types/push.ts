@@ -61,3 +61,25 @@ export interface PushDeviceView {
   enabled: boolean;
   created_at: string;
 }
+
+/** How far one person has read the alert list in one workspace (ADR-132). One record per user and workspace. */
+export interface AlertReadMarkerRecord {
+  /** `arm_<tenant id>_<user id>` */
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  /** Alerts created at or before this time count as read. */
+  last_read_at: string;
+  updated_at: string;
+}
+
+/** One alert as the app's list shows it. */
+export interface AlertListItem {
+  id: string;
+  alert_key: string;
+  title: string;
+  text: string;
+  route: string;
+  created_at: string;
+  read: boolean;
+}

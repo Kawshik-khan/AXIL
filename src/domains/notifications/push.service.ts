@@ -4,7 +4,8 @@
  * - Devices: a phone registers its Expo push token for its own mobile session (PushDeviceService below). The token is
  *   stored encrypted; a token registered again by another session moves there.
  * - Recipients: for each owner alert, every enabled device in the workspace whose mobile session is still live, whose
- *   user is active, still holds the same membership, has the permission that alert needs, and hasn't muted it.
+ *   user is active, still holds the same membership, has the permission that alert needs (alert-access.ts), and
+ *   hasn't muted it.
  * - Sending: only with EXPO_ACCESS_TOKEN set. Without it every recipient gets a NOT_SENT delivery ("Push isn't set up
  *   on this server"); nothing claims success. Calls go through outboundRequest (SSRF guard).
  * - Each (alert, device) is sent at most once. A ticket only means Expo accepted the message; the push-receipts job
@@ -17,14 +18,12 @@ import { db } from "@/infrastructure/db";
 import { logger } from "@/lib/logger";
 import { outboundRequest } from "@/lib/outbound-http";
 import { decryptCredential, encryptCredential, keyedDigest } from "@/lib/security";
-import { PERMISSIONS, type Permission } from "@/lib/permissions";
-import { RbacService } from "@/domains/rbac/service";
 import { AuditService } from "@/domains/audit/service";
-import { mobileSessionUsable } from "@/domains/auth/mobile-session-policy";
+import { ALERT_PERMISSION, ALERT_ROUTES, ALERT_TITLES, isAlertKey, sessionMayReceive } from "@/domains/notifications/alert-access";
 import { NotificationService } from "@/domains/notifications/notification.service";
 import { ValidationError } from "@/lib/errors";
 import type { RequestContext } from "@/lib/context";
-import type { EventAlertKey } from "@/types/notifications";
+import type { NotificationAlertKey } from "@/types/notifications";
 import type { OwnerAlertRecord } from "@/types/owner-assistant";
 import type { MobilePlatform } from "@/types/mobile-auth";
 import type { PushDeliveryRecord, PushDeviceRecord, PushDeviceView } from "@/types/push";
@@ -38,25 +37,8 @@ const TOKEN_DIGEST_PURPOSE = "push-token";
 export const EXPO_PUSH_TOKEN = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]{8,128}\]$/;
 export const NOT_CONFIGURED_REASON = "Push isn't set up on this server.";
 
-/** What a user needs to receive each alert: the same data the alert points to. */
-export const PUSH_ALERT_PERMISSION: Record<EventAlertKey, Permission> = {
-  chat_escalated: PERMISSIONS.SOCIAL_CONVERSATION_READ,
-  new_order_high_value: PERMISSIONS.ORDERS_READ,
-  payment_failed: PERMISSIONS.PAYMENTS_READ,
-};
-
-const PUSH_TITLES: Record<EventAlertKey, string> = {
-  chat_escalated: "A customer wants a person",
-  new_order_high_value: "High-value order",
-  payment_failed: "Payment failed",
-};
-
-/** Which screen the app opens for each alert. */
-const PUSH_ROUTES: Record<EventAlertKey, string> = {
-  chat_escalated: "inbox",
-  new_order_high_value: "orders",
-  payment_failed: "alerts",
-};
+/** What a user needs to receive each alert (kept under this name for callers; the table is in alert-access.ts). */
+export const PUSH_ALERT_PERMISSION = ALERT_PERMISSION;
 
 export interface PushDispatchResult {
   recipients: number;
@@ -85,26 +67,17 @@ function expoHeaders(): Record<string, string> {
   };
 }
 
-function isEventAlertKey(key: string): key is EventAlertKey {
-  return key in PUSH_ALERT_PERMISSION;
-}
-
 /** Whether this device's user may receive this alert right now. Synchronous: safe inside the alert's own unit. */
-function deviceMayReceive(device: PushDeviceRecord, alertKey: EventAlertKey, now: number): boolean {
+function deviceMayReceive(device: PushDeviceRecord, alertKey: NotificationAlertKey, now: number): boolean {
   if (!device.enabled || device.muted_alerts.includes(alertKey)) return false;
-  const user = db.findUserById(device.user_id);
-  if (!user || user.status !== "ACTIVE") return false;
   const session = db.findMobileSession(device.mobile_session_id);
-  if (!mobileSessionUsable(session, device.user_id, device.tenant_id, user.session_version ?? 1, now)) return false;
-  const membership = db.findMembership(device.tenant_id, device.user_id);
-  if (!membership || membership.status === "SUSPENDED" || membership.id !== session.membership_id) return false;
-  return RbacService.getPermissionsForRole(membership.role).includes(PUSH_ALERT_PERMISSION[alertKey]);
+  return session?.user_id === device.user_id && session.tenant_id === device.tenant_id && sessionMayReceive(session, alertKey, now);
 }
 
 export class PushService {
   /** The devices an alert would go to now. */
   public static recipients(tenantId: string, alertKey: string, now = Date.now()): PushDeviceRecord[] {
-    if (!isEventAlertKey(alertKey)) return [];
+    if (!isAlertKey(alertKey)) return [];
     // A suspended or archived workspace's members can't open the app, so they get no alerts either
     if (db.findTenantById(tenantId)?.status !== "ACTIVE") return [];
     return db.getEnabledPushDevices(tenantId).filter((d) => deviceMayReceive(d, alertKey, now));
@@ -120,7 +93,7 @@ export class PushService {
    */
   public static async deliverAlert(alert: OwnerAlertRecord, now = Date.now()): Promise<PushDispatchResult> {
     const result: PushDispatchResult = { recipients: 0, sent: 0, not_sent: 0, failed: 0 };
-    if (!isEventAlertKey(alert.alert_key)) return result;
+    if (!isAlertKey(alert.alert_key)) return result;
     const alertKey = alert.alert_key;
     // Checked again at send time, like Telegram: an alert switched off while it waited (quiet hours) isn't sent
     if (!NotificationService.alertEnabled(alert.tenant_id, alertKey)) {
@@ -158,9 +131,9 @@ export class PushService {
         const batch = deliveries.slice(i, i + SEND_BATCH);
         const messages = batch.map(({ device }) => ({
           to: decryptCredential<{ token: string }>(device.token_encrypted).token,
-          title: PUSH_TITLES[alertKey],
+          title: ALERT_TITLES[alertKey],
           body: alert.text.slice(0, 180),
-          data: { alert_id: alert.id, alert_key: alertKey, route: PUSH_ROUTES[alertKey] },
+          data: { alert_id: alert.id, alert_key: alertKey, route: ALERT_ROUTES[alertKey] },
           sound: "default",
           priority: "high",
           channelId: "alerts",
@@ -327,7 +300,7 @@ export class PushDeviceService {
     return device ? deviceView(device) : null;
   }
 
-  public static setMuted(ctx: RequestContext, muted: EventAlertKey[]): PushDeviceView {
+  public static setMuted(ctx: RequestContext, muted: NotificationAlertKey[]): PushDeviceView {
     const device = ctx.mobileSessionId ? db.findPushDeviceForSession(ctx.tenant.id, ctx.mobileSessionId) : undefined;
     if (!device) throw new ValidationError("This phone isn't registered for push notifications.");
     return deviceView(db.updatePushDevice(ctx.tenant.id, device.id, { muted_alerts: [...new Set(muted)] }) as PushDeviceRecord);

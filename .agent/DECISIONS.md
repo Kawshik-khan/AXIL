@@ -2451,3 +2451,40 @@ notifications, on each signed-in phone, for the people allowed to see them, and 
 - Scheduled reports and the daily summary still go only to Telegram until they move into the outbox (plan phase 3).
 - Stub-tested only: Expo has not been called for real, and no app exists yet to receive a push.
 - Per-phone mutes exist; per-user quiet hours do not (the workspace's quiet hours apply).
+
+## ADR-132: Scheduled Alerts in the Outbox and the App's Alert List
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+After ADR-131 only the three event alerts reached phones; the daily summary, low stock, failed deliveries and weekly
+COD went straight to Telegram from the scheduled jobs, and the app had nowhere to show past alerts. The owner wants
+everything inside the app, with Telegram optional.
+
+### Decision
+- **One table of who may see what** (`src/domains/notifications/alert-access.ts`): each alert key needs the
+  permission for the data it summarises — `daily_summary` → `analytics.read`, `low_stock` → `inventory.read`,
+  `failed_deliveries` → `shipments.read`, `cod_weekly` → `payments.read`, `chat_escalated` →
+  `social.conversation.read`, `new_order_high_value` → `orders.read`, `payment_failed` → `payments.read`. Push, the
+  alert list and the decision to record an alert all use it.
+- **Scheduled alerts go through the outbox.** The four jobs choose shops as before (active, not paused, local hour)
+  but now queue one alert per key and period (`OwnerAlertService.enqueue`) instead of calling Telegram; the background
+  worker delivers it to Telegram and push like any other alert. A job result says `alert: "QUEUED"` (or `DUPLICATE`,
+  `NOT_WANTED`, `FAILED`), never whether it was sent; the alert record says that per channel. The failed-deliveries
+  text carries counts per courier, no tracking numbers (it is also listed in the app and shown on lock screens).
+- **When an alert is recorded:** the workspace is active and not paused, the alert is switched on, and there is
+  someone to tell — a linked Telegram chat, or a person signed in to the app whose role may see it
+  (`OwnerAlertService.wants`). A shop with neither is skipped, as before. The worker checks the workspace again when it
+  sends: an alert that waited (quiet hours) while the workspace was suspended or paused is recorded NOT_SENT.
+- **The alert list** (`GET /api/v1/notifications/alerts`, newest first, opaque `cursor` of time and id so alerts
+  sharing a time are never skipped, at most 50 a page, optional `type`) shows each person only the alerts their role may read, with title, text and the app screen to open; asking
+  for an unreadable type returns nothing. `GET /notifications/alerts/unread-count` (capped at 100) is the badge.
+  `POST /notifications/alerts/read {up_to?}` moves the caller's own read marker (`alert_read_markers`, one per person
+  and workspace) forward, never back and never past now (60 a minute); like the session routes it needs no permission.
+  The app sends the newest `created_at` it showed, so alerts that arrived since stay unread. The list
+  works for web sessions too.
+
+### Consequences
+- Stored alerts double as the app's history; they are purged after 30 days with the rest of the owner-alert data.
+- Quiet hours now also delay the scheduled alerts' Telegram and push delivery (the list shows them at once).
+- Stub-tested only, like ADR-131; no app exists yet.

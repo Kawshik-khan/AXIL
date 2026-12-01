@@ -27,7 +27,7 @@ import { ConnectorConfigRecord, ConnectionResource, EXCLUSIVE_RESOURCE_KINDS, ty
 import type { NotificationSettingsRecord } from "@/types/notifications";
 import type { OwnerAlertRecord, OwnerAssistantTurnRecord } from "@/types/owner-assistant";
 import type { MobileSessionRecord } from "@/types/mobile-auth";
-import type { PushDeliveryRecord, PushDeviceRecord } from "@/types/push";
+import type { AlertReadMarkerRecord, PushDeliveryRecord, PushDeviceRecord } from "@/types/push";
 import {
   NetworkDeliveryReputationRecord,
   OrderRtoEvaluationRecord,
@@ -483,6 +483,7 @@ export interface DatabaseSchema {
   mobile_sessions: MobileSessionRecord[];
   push_devices: PushDeviceRecord[];
   push_deliveries: PushDeliveryRecord[];
+  alert_read_markers: AlertReadMarkerRecord[];
   csp_reports: CspReportRecord[];
   agent_tool_calls: AgentToolCallRecord[];
   agent_prompts: AgentPrompt[];
@@ -1435,6 +1436,7 @@ export class CommerceDatabase {
       mobile_sessions: parsed.mobile_sessions || [],
       push_devices: parsed.push_devices || [],
       push_deliveries: parsed.push_deliveries || [],
+      alert_read_markers: parsed.alert_read_markers || [],
       csp_reports: parsed.csp_reports || [],
       agent_tool_calls: parsed.agent_tool_calls || [],
       agent_prompts: parsed.agent_prompts || [],
@@ -1759,6 +1761,7 @@ export class CommerceDatabase {
       mobile_sessions: [],
       push_devices: [],
       push_deliveries: [],
+      alert_read_markers: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],
@@ -6626,6 +6629,42 @@ export class CommerceDatabase {
     return this.data.owner_alerts.filter((a) => a.status === status);
   }
 
+  /** One page of a workspace's alerts, newest first (then by id), only the given keys, after the `after` position. */
+  public getOwnerAlertsPage(
+    tenantId: string,
+    keys: readonly string[],
+    options: { after?: { created_at: string; id: string }; limit: number }
+  ): OwnerAlertRecord[] {
+    const wanted = new Set(keys);
+    const after = options.after;
+    return this.data.owner_alerts
+      .filter((a) => a.tenant_id === tenantId && wanted.has(a.alert_key) && (!after || a.created_at < after.created_at || (a.created_at === after.created_at && a.id < after.id)))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+      .slice(0, options.limit);
+  }
+
+  /** How many of the given keys' alerts were created after `after` (capped). */
+  public countOwnerAlertsAfter(tenantId: string, keys: readonly string[], after: string, cap = 100): number {
+    const wanted = new Set(keys);
+    let n = 0;
+    for (const a of this.data.owner_alerts) {
+      if (a.tenant_id === tenantId && wanted.has(a.alert_key) && a.created_at > after && ++n >= cap) break;
+    }
+    return n;
+  }
+
+  public findAlertReadMarker(tenantId: string, userId: string): AlertReadMarkerRecord | undefined {
+    return this.data.alert_read_markers.find((m) => m.tenant_id === tenantId && m.user_id === userId);
+  }
+
+  public saveAlertReadMarker(marker: AlertReadMarkerRecord): AlertReadMarkerRecord {
+    const idx = this.data.alert_read_markers.findIndex((m) => m.tenant_id === marker.tenant_id && m.user_id === marker.user_id);
+    if (idx === -1) this.data.alert_read_markers.push(marker);
+    else this.data.alert_read_markers[idx] = { ...marker, id: this.data.alert_read_markers[idx].id };
+    this.persist(["alert_read_markers"]);
+    return marker;
+  }
+
   public getOwnerAlerts(tenantId: string, limit = 50): OwnerAlertRecord[] {
     return this.data.owner_alerts
       .filter((a) => a.tenant_id === tenantId)
@@ -6662,6 +6701,11 @@ export class CommerceDatabase {
     this.data.mobile_sessions[idx] = { ...this.data.mobile_sessions[idx], ...rest };
     this.persist(["mobile_sessions"]);
     return this.data.mobile_sessions[idx];
+  }
+
+  /** Every session record in one workspace, revoked and expired ones included. */
+  public getMobileSessionsForTenant(tenantId: string): MobileSessionRecord[] {
+    return this.data.mobile_sessions.filter((s) => s.tenant_id === tenantId);
   }
 
   /** Every session record of one user in one workspace, revoked and expired ones included. */
@@ -10065,6 +10109,7 @@ export class CommerceDatabase {
       mobile_sessions: [],
       push_devices: [],
       push_deliveries: [],
+      alert_read_markers: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],

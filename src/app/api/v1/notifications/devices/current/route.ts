@@ -3,7 +3,8 @@ import { PushDeviceService } from "@/domains/notifications/push.service";
 import { extractRequestContext, apiSuccess, apiError } from "@/lib/api-response";
 import { withStore } from "@/lib/store-unit";
 import { parseOrThrow, readJson } from "@/lib/validation";
-import { EVENT_ALERT_KEYS } from "@/types/notifications";
+import { ALERT_KEYS } from "@/domains/notifications/alert-access";
+import type { NotificationAlertKey } from "@/types/notifications";
 
 /** This phone's push registration (ADR-131), or null. Read-only. */
 async function handleGET(request: Request) {
@@ -15,7 +16,7 @@ async function handleGET(request: Request) {
   }
 }
 
-const Patch = z.object({ muted_alerts: z.array(z.enum(EVENT_ALERT_KEYS)).max(EVENT_ALERT_KEYS.length) }).strict();
+const Patch = z.object({ muted_alerts: z.array(z.enum(ALERT_KEYS as [NotificationAlertKey, ...NotificationAlertKey[]])).max(ALERT_KEYS.length) }).strict();
 
 /** Mutes alerts on this phone only (the workspace's own alert switches are in /notifications/settings). */
 async function handlePATCH(request: Request) {

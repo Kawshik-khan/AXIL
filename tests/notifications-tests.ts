@@ -13,6 +13,7 @@ import { setOutboundTransportForTesting } from "@/lib/outbound-http";
 import { resetRateLimitsForTesting } from "@/lib/rate-limit";
 import { alertsWebhookSecret, resetAlertsBotForTesting } from "@/domains/notifications/alerts-bot";
 import { JobsService } from "@/domains/jobs/jobs.service";
+import { OwnerAlertService } from "@/domains/notifications/owner-alerts.service";
 import type { RoleName } from "@/lib/permissions";
 
 const GREEN = "\x1b[32m";
@@ -202,13 +203,17 @@ async function main() {
     assert.strictEqual((await call("notifications/test", "POST", other.token)).status, 400, "not connected: nothing to test");
   });
 
-  await runTest("the daily summary job sends to shops that want it, at 9 PM their time, and says whether it was sent", async () => {
+  await runTest("the daily summary job queues it for shops that want it, at 9 PM their time; the worker sends it and records whether it was sent", async () => {
     telegram.calls = [];
     const at = Date.parse("2026-10-14T15:10:00Z"); // 21:10 in Dhaka
     const run = (await JobsService.run("daily-report", "daily-report:ntf", at)) as R;
     const mine = (run.tenants as R[]).find((t) => t.tenant_id === T);
     assert.ok(mine, "the connected shop is included");
-    assert.strictEqual(mine!.delivery, "SENT");
+    assert.strictEqual(mine!.alert, "QUEUED", "queued, not claimed as sent");
+    await OwnerAlertService.dispatchOnce();
+    const stored = db.getOwnerAlerts(T, 20).find((a) => a.alert_key === "daily_summary");
+    assert.strictEqual(stored?.status, "SENT");
+    assert.strictEqual(stored?.channels?.telegram?.status, "SENT");
     assert.ok(!(run.tenants as R[]).some((t) => t.tenant_id === other.tenant.id), "a shop without Telegram is skipped");
     const sent = telegram.calls.find((c) => c.method === "sendMessage" && c.params.chat_id === "555001");
     assert.ok(String(sent?.params.text).startsWith("📊 Notify Shop"), String(sent?.params.text));
