@@ -31,6 +31,8 @@ export interface PurgeResult {
   owner_assistant_turns_deleted: number;
   owner_alerts_deleted: number;
   mobile_sessions_deleted: number;
+  push_deliveries_deleted: number;
+  push_devices_deleted: number;
   retention_days: number | null;
 }
 
@@ -44,7 +46,7 @@ export class RetentionService {
   public static purge(now = Date.now(), env: NodeJS.ProcessEnv = process.env): PurgeResult {
     const data = db.data;
     const before = (days: number) => new Date(now - days * DAY).toISOString();
-    const result: PurgeResult = { tool_payloads_cleared: 0, shadow_replies_removed: 0, agent_jobs_deleted: 0, outbox_rows_deleted: 0, job_runs_deleted: 0, messages_deleted: 0, agent_runs_deleted: 0, owner_assistant_turns_deleted: 0, owner_alerts_deleted: 0, mobile_sessions_deleted: 0, retention_days: messageRetentionDays(env) };
+    const result: PurgeResult = { tool_payloads_cleared: 0, shadow_replies_removed: 0, agent_jobs_deleted: 0, outbox_rows_deleted: 0, job_runs_deleted: 0, messages_deleted: 0, agent_runs_deleted: 0, owner_assistant_turns_deleted: 0, owner_alerts_deleted: 0, mobile_sessions_deleted: 0, push_deliveries_deleted: 0, push_devices_deleted: 0, retention_days: messageRetentionDays(env) };
 
     const payloadCutoff = before(TOOL_PAYLOAD_DAYS);
     for (const call of data.agent_tool_calls) {
@@ -84,6 +86,8 @@ export class RetentionService {
     result.owner_alerts_deleted = db.purgeOwnerAlerts(ownerCutoff);
     // Signed-out or expired phones, kept a while for the sign-in history
     result.mobile_sessions_deleted = db.purgeMobileSessions(before(MOBILE_SESSION_KEEP_DAYS));
+    result.push_deliveries_deleted = db.purgePushDeliveries(ownerCutoff);
+    result.push_devices_deleted = db.purgePushDevices(before(MOBILE_SESSION_KEEP_DAYS));
 
     if (result.retention_days !== null) {
       const cutoff = before(result.retention_days);

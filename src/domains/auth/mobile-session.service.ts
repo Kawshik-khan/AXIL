@@ -248,6 +248,8 @@ export class MobileSessionService {
     actorUserId = session.user_id
   ): void {
     db.updateMobileSession(session.tenant_id, session.id, { revoked_at: iso(now), revoked_reason: reason });
+    // A signed-out phone gets no more alerts (ADR-131)
+    const devices = db.disablePushDevicesForSession(session.id, "SIGNED_OUT");
     const audit = AuditService.log({
       tenantId: session.tenant_id,
       actorUserId,
@@ -260,6 +262,7 @@ export class MobileSessionService {
     if (keepOnFailure) {
       db.keepEvenIfRequestFails("mobile_sessions", session.id);
       db.keepEvenIfRequestFails("audit_logs", audit.id);
+      for (const d of devices) db.keepEvenIfRequestFails("push_devices", d.id);
     }
   }
 

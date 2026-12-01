@@ -453,6 +453,16 @@ export class NotificationService {
     return sendTo(record.telegram.chat_id, text, tenantId);
   }
 
+  /** Whether the workspace has this alert switched on (defaults apply when it never saved settings). */
+  public static alertEnabled(tenantId: string, alert: NotificationAlertKey): boolean {
+    return Boolean({ ...DEFAULT_NOTIFICATION_ALERTS, ...db.findNotificationSettings(tenantId)?.alerts }[alert]);
+  }
+
+  /** Whether a Telegram chat is linked (delivery then reports its own NOT_SENT reasons, e.g. switched off). */
+  public static telegramConnected(tenantId: string): boolean {
+    return Boolean(db.findNotificationSettings(tenantId)?.telegram);
+  }
+
   /** Whether a workspace wants this alert and has somewhere to receive it (the jobs skip the rest). */
   public static wants(tenantId: string, alert: NotificationAlertKey): boolean {
     const record = db.findNotificationSettings(tenantId);

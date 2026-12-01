@@ -24,6 +24,7 @@ import { localHour } from "@/lib/local-time";
 import { inventoryRepository } from "@/domains/inventory/inventory.repository";
 import { loadOrderRows } from "@/infrastructure/db/tenant-rows";
 import { NotificationService } from "@/domains/notifications/notification.service";
+import { PushService } from "@/domains/notifications/push.service";
 import { runConnectionHealth } from "@/domains/connectors/connection-lifecycle";
 import { findSilentDrops } from "@/domains/ai/customer-agent/silent-drops";
 import { reconcileTelegramWebhooks } from "@/domains/connectors/telegram-webhook-reconciler";
@@ -256,6 +257,14 @@ export const JOBS: Record<string, JobDefinition> = {
     cadenceMs: HOUR,
     async run(now) {
       return { ...(await runWebhookCanary(now)) };
+    },
+  },
+
+  /** Expo push receipts for alerts sent 15 minutes to a day ago; turns off phones Expo no longer knows (ADR-131). */
+  "push-receipts": {
+    cadenceMs: 30 * MINUTE,
+    async run(now) {
+      return await PushService.checkReceipts(now);
     },
   },
 

@@ -2412,3 +2412,42 @@ A phone needs to stay signed in for weeks, be signed out on its own when lost, a
   end phones unless the user also signs out everywhere (same as the web today).
 - Push devices (plan phase 2) will hang off `mobile_sessions`, so signing a phone out can also stop its push.
 - Not yet exercised against a running server by `scripts/smoke-security.mjs`; no app exists yet.
+
+## ADR-131: Push Notifications to the Mobile App (Expo)
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+Owner alerts (ADR-127) go only to one Telegram chat per workspace. The owner app (ADR-130) should get them as push
+notifications, on each signed-in phone, for the people allowed to see them, and Telegram becomes an optional backup.
+
+### Decision
+- **Provider: Expo push service** (wraps FCM and APNs; no Firebase project or Apple key handled here). Sending needs
+  `EXPO_ACCESS_TOKEN`; without it every recipient gets a `NOT_SENT` delivery ("Push isn't set up on this server") and
+  nothing is called. Calls go through `outboundRequest`.
+- **Devices.** `POST /api/v1/notifications/devices` registers the Expo token of the phone making the request; only a
+  request with a mobile session can register, and the user and workspace come from that session (`push_devices`, token
+  encrypted, keyed digest for lookup). A token registered again by another session moves there (the old registration
+  is turned off, `MOVED`, audited `PUSH_DEVICE_MOVED` in the workspace it left). `GET/PATCH/DELETE /notifications/devices/current` read it, mute alerts on that phone, or
+  remove it. Like the session routes, these act only on the caller's own phone and need no permission. Signing a
+  phone out (any way) turns its push off.
+- **Recipients, decided when the alert is sent:** the workspace is active and still has the alert switched on (an
+  alert switched off while it waited in quiet hours isn't pushed), the device is enabled and not muted, the user is
+  active, the mobile session is live (same user, workspace, session_version, membership record), the membership isn't
+  suspended, and the role holds the permission the alert's data needs: `chat_escalated` → `social.conversation.read`, `new_order_high_value` → `orders.read`,
+  `payment_failed` → `payments.read`.
+- **Outbox.** An alert is queued when it's switched on and there is somewhere to send it: a linked Telegram chat or at
+  least one eligible phone. One worker claim sends to both channels; push deliveries (`push_deliveries`, one per alert
+  and phone) are committed `SENDING` before Expo is called, so a crash never leads to a second send (a stale claim marks
+  them FAILED). The alert's status is SENT when any channel delivered it; `channels` records each channel's result.
+- **Payload:** the alert's title, its text (already written without customer names or phone numbers) and
+  `{alert_id, alert_key, route}` for the app to open the right screen.
+- **Receipts.** A ticket only means Expo accepted the message. The `push-receipts` job (every 30 minutes) fetches
+  receipts for messages sent 15 minutes to a day ago and turns off phones Expo reports as `DeviceNotRegistered`.
+- Old deliveries are purged with the other owner-alert data (30 days), turned-off registrations 30 days after they
+  were turned off. A failure inside a delivery pass marks that alert's deliveries FAILED, never leaves them SENDING.
+
+### Consequences
+- Scheduled reports and the daily summary still go only to Telegram until they move into the outbox (plan phase 3).
+- Stub-tested only: Expo has not been called for real, and no app exists yet to receive a push.
+- Per-phone mutes exist; per-user quiet hours do not (the workspace's quiet hours apply).
