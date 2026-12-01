@@ -2488,3 +2488,39 @@ everything inside the app, with Telegram optional.
 - Stored alerts double as the app's history; they are purged after 30 days with the rest of the owner-alert data.
 - Quiet hours now also delay the scheduled alerts' Telegram and push delivery (the list shows them at once).
 - Stub-tested only, like ADR-131; no app exists yet.
+
+## ADR-133: Mobile Home, Needs-You and Config Endpoints
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+The owner app's first screen needs today's numbers and what is waiting on the owner in one call each, on a phone
+connection, with the same numbers the Owner Assistant gives, and an app needs to know when it is too old to keep using.
+
+### Decision
+- **`GET /api/v1/mobile/home`** (read-only, `Cache-Control: private, no-store`): sales today with the change against
+  the period before and a 24-hour revenue sparkline, pending orders, low stock (count, sold out, the item that runs out
+  first), unpaid COD, open customer chats, the top three "Needs you" items with the total, and the unread alert count.
+  The numbers come from the Owner Assistant's read tools (`runOwnerTool`), so Home and an assistant answer never
+  disagree. Each section needs the permission of its data (sales `analytics.read`, pending orders `orders.read`, low
+  stock `inventory.read`, COD `payments.read`, chats `social.conversation.read`); a section the role can't see is
+  `{ available: false, reason: "permission" }` and one that can't be read is `reason: "unavailable"`, so one missing
+  permission never fails the screen.
+- **`GET /api/v1/mobile/needs-you`** (`limit` up to 50): customer chats handed to a person (`support.read`, as the
+  hand-off queue, plus `social.conversation.read`; "reply" only with `social.message.send`), AI actions waiting for
+  approval and not expired (`ai.read`, as `/ai/approvals`; "approve"/"reject" only with `ai.manage`, and approving needs
+  step-up as on the decision route: `step_up_actions`), payment exceptions (`finance.read`, as `/operations/payments`;
+  `web_only`; a timeout the preview only detected gets the stable id `timeout_<payment id>` and the payment's time).
+  A malformed record makes Needs-you `unavailable` on Home instead of failing the screen. Home is limited to 60 calls a
+  minute per person. Most urgent first: chats by priority and reply-by
+  time, then approvals by expiry, then payments by severity. Items carry fixed titles, a short detail without customer
+  data, a deep link and the allowed actions.
+- **`GET /api/v1/mobile/config`** is public: API version, the oldest supported and newest app version
+  (`MOBILE_MIN_APP_VERSION`, `MOBILE_LATEST_APP_VERSION`, format 1.2.3, malformed values ignored, latest never below
+  the minimum) and whether push is set up (so the app doesn't ask for notification permission for nothing). No account
+  or shop data.
+
+### Consequences
+- The app needs three calls to open (config, home, alerts) and refreshes Home on pull-to-refresh; nothing is cached on
+  the server.
+- Stub-tested only; no app exists yet.
