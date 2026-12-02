@@ -180,6 +180,14 @@ async function main() {
     assert.deepStrictEqual(ids(await list({ queue: "AGENT", channel_type: "INSTAGRAM" })), ["ib_agent_ig"]);
   });
 
+  await runTest("a resolved chat is still found: a search with no queue picked looks through every queue", async () => {
+    // The inbox sends no queue while searching with no tile selected (useInbox); OPEN would hide resolved chats
+    assert.deepStrictEqual(ids(await list({ queue: "OPEN", search: "ib_done" })), []);
+    const found = await list({ search: "ib_done" });
+    assert.deepStrictEqual(ids(found), ["ib_done"]);
+    assert.strictEqual(found.conversations[0].queue, "DONE");
+  });
+
   await runTest("a channel the workspace's AI policy leaves out needs a person", async () => {
     const policy = db.getAIPolicy(tenantId);
     db.setAIPolicy({ ...policy, allowed_channel_types: ["WHATSAPP"] });
