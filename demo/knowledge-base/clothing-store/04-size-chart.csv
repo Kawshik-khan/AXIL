@@ -1,0 +1,60 @@
+category,product_type,size,chest_in,waist_in,length_in,shoulder_in,sleeve_in,hip_in,chest_cm,waist_cm,length_cm,shoulder_cm,notes
+Men,T-Shirt,S,36,,27,16.5,7.5,,91,,69,42,Regular fit; measure garment laid flat x2 for chest
+Men,T-Shirt,M,38,,28,17,8,,97,,71,43,Regular fit
+Men,T-Shirt,L,40,,29,17.5,8,,102,,74,44,Regular fit
+Men,T-Shirt,XL,42,,30,18,8.5,,107,,76,46,Regular fit
+Men,T-Shirt,XXL,44,,31,18.5,8.5,,112,,79,47,Regular fit
+Men,Polo Shirt,S,38,,27,16.5,8,,97,,69,42,Slim fit; size up for loose fit
+Men,Polo Shirt,M,40,,28,17,8,,102,,71,43,Slim fit
+Men,Polo Shirt,L,42,,29,17.5,8.5,,107,,74,44,Slim fit
+Men,Polo Shirt,XL,44,,30,18,8.5,,112,,76,46,Slim fit
+Men,Polo Shirt,XXL,46,,31,18.5,9,,117,,79,47,Slim fit
+Men,Casual Shirt,S,38,,28,16.5,24,,97,,71,42,Full sleeve length from shoulder seam
+Men,Casual Shirt,M,40,,29,17,24.5,,102,,74,43,
+Men,Casual Shirt,L,42,,30,17.5,25,,107,,76,44,
+Men,Casual Shirt,XL,44,,31,18,25.5,,112,,79,46,
+Men,Casual Shirt,XXL,46,,32,18.5,26,,117,,81,47,
+Men,Panjabi,S (38),38,,40,16.5,23,,97,,102,42,Length from shoulder to hem
+Men,Panjabi,M (40),40,,41,17,23.5,,102,,104,43,
+Men,Panjabi,L (42),42,,42,17.5,24,,107,,107,44,
+Men,Panjabi,XL (44),44,,43,18,24.5,,112,,109,46,
+Men,Panjabi,XXL (46),46,,44,18.5,25,,117,,112,47,
+Men,Jeans,28,,28,40,,,36,,71,102,,Stretch denim; waist measured at belt line
+Men,Jeans,30,,30,40,,,38,,76,102,,
+Men,Jeans,32,,32,41,,,40,,81,104,,
+Men,Jeans,34,,34,41,,,42,,86,104,,
+Men,Jeans,36,,36,42,,,44,,91,107,,
+Men,Jogger / Trouser,S,,28-30,38,,,,,71-76,97,,Elastic waist with drawstring
+Men,Jogger / Trouser,M,,30-32,39,,,,,76-81,99,,
+Men,Jogger / Trouser,L,,32-34,40,,,,,81-86,102,,
+Men,Jogger / Trouser,XL,,34-36,41,,,,,86-91,104,,
+Men,Hoodie,M,42,,27,18,24,,107,,69,46,Relaxed fit; size down for a closer fit
+Men,Hoodie,L,44,,28,18.5,24.5,,112,,71,47,
+Men,Hoodie,XL,46,,29,19,25,,117,,74,48,
+Men,Hoodie,XXL,48,,30,19.5,25.5,,122,,76,50,
+Women,Kurti,S,34,30,40,14,17,38,86,76,102,36,3/4 sleeve; length from shoulder
+Women,Kurti,M,36,32,40,14.5,17,40,91,81,102,37,
+Women,Kurti,L,38,34,41,15,17.5,42,97,86,104,38,
+Women,Kurti,XL,40,36,41,15.5,17.5,44,102,91,104,39,
+Women,Kurti,XXL,42,38,42,16,18,46,107,97,107,41,
+Women,Top / Tunic,S,34,30,26,14,,36,86,76,66,36,
+Women,Top / Tunic,M,36,32,27,14.5,,38,91,81,69,37,
+Women,Top / Tunic,L,38,34,27,15,,40,97,86,69,38,
+Women,Top / Tunic,XL,40,36,28,15.5,,42,102,91,71,39,
+Women,Three-Piece (Salwar Kameez),S,34,30,44,14,,38,86,76,112,36,Kameez length; salwar free size with drawstring
+Women,Three-Piece (Salwar Kameez),M,36,32,44,14.5,,40,91,81,112,37,
+Women,Three-Piece (Salwar Kameez),L,38,34,45,15,,42,97,86,114,38,
+Women,Three-Piece (Salwar Kameez),XL,40,36,45,15.5,,44,102,91,114,39,
+Women,Leggings,Free Size,,24-34,37,,,32-42,,61-86,94,,Cotton-Lycra stretch; fits waist 24-34 in
+Women,Palazzo,M,,26-30,38,,,40,,66-76,97,,Elastic waist
+Women,Palazzo,L,,30-34,39,,,44,,76-86,99,,Elastic waist
+Kids,T-Shirt,2-3Y,22,,15,10,,,56,,38,25,Measure child's chest and add 2 in for comfort
+Kids,T-Shirt,4-5Y,24,,17,11,,,61,,43,28,
+Kids,T-Shirt,6-7Y,26,,19,12,,,66,,48,30,
+Kids,T-Shirt,8-9Y,28,,21,13,,,71,,53,33,
+Kids,T-Shirt,10-11Y,30,,23,14,,,76,,58,36,
+Kids,Panjabi,2-3Y,22,,20,10,,,56,,51,25,
+Kids,Panjabi,4-5Y,24,,23,11,,,61,,58,28,
+Kids,Panjabi,6-7Y,26,,26,12,,,66,,66,30,
+Kids,Panjabi,8-9Y,28,,29,13,,,71,,74,33,
+Kids,Panjabi,10-11Y,30,,32,14,,,76,,81,36,

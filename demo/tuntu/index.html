@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuntu Demo</title>
+<style>
+  :root {
+    --bg: #F5F6F3; --surface: #FFFFFF; --soft: #FAFBF8; --dark: #1D1E22; --dark-2: #2C2D31;
+    --text: #202124; --text-2: #70736F; --muted: #9A9D98; --border: rgba(30,32,30,.1);
+    --lime: #C7F900; --lime-soft: #EFFFAD; --lime-glow: rgba(199,249,0,.28);
+    --ok: #4CAF70; --warn: #F3B63F; --danger: #EF7F82; --info: #6C9EFF;
+    --shadow: 0 8px 30px rgba(20,22,20,.08);
+    --r-card: 18px; --r-lg: 24px; --r-pill: 9999px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141518; --surface: #1D1E22; --soft: #242529; --text: #F2F3F0; --text-2: #A9ACA6; --muted: #7C7F79;
+      --border: rgba(255,255,255,.1); --shadow: 0 8px 30px rgba(0,0,0,.4); color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #141518; --surface: #1D1E22; --soft: #242529; --text: #F2F3F0; --text-2: #A9ACA6; --muted: #7C7F79;
+    --border: rgba(255,255,255,.1); --shadow: 0 8px 30px rgba(0,0,0,.4); color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    font-size: 14px; line-height: 1.45; min-height: 100vh;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+
+  .banner { background: var(--dark); color: #fff; font-size: 12px; padding: 8px 16px; text-align: center; }
+  .banner b { color: var(--lime); }
+  header.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 24px; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: -.02em; display: flex; align-items: center; gap: 8px; }
+  .brand i { width: 22px; height: 22px; border-radius: 7px; background: var(--lime); display: inline-block; }
+  .chip-btn { border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-pill); padding: 7px 14px; font-size: 13px; }
+  .chip-btn:hover { border-color: var(--text-2); }
+
+  main { max-width: 1120px; margin: 0 auto; padding: 0 24px 200px; display: grid; gap: 16px;
+         grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); padding: 18px; box-shadow: var(--shadow); }
+  .card h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+  .hero { grid-column: span 12; background: var(--dark); color: #fff; border-radius: var(--r-lg); padding: 28px; border: 0; }
+  .hero h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: -.02em; }
+  .hero p { margin: 0; color: rgba(255,255,255,.65); max-width: 52ch; }
+  .stat { grid-column: span 3; }
+  .stat .n { font-size: 36px; font-weight: 700; letter-spacing: -.03em; line-height: 1.1; transition: color .3s; }
+  .stat .n.hot { color: var(--warn); }
+  .stat small { color: var(--muted); font-size: 11px; }
+  .sim { grid-column: span 7; }
+  .petcard { grid-column: span 5; }
+  .sim .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .sim button, .panel .chips button {
+    border: 1px solid var(--border); background: var(--soft); border-radius: 12px; padding: 9px 12px; font-size: 13px;
+  }
+  .sim button:hover, .panel .chips button:hover { border-color: var(--text-2); background: var(--surface); }
+  .sim button.pri { background: var(--lime); border-color: transparent; color: #202124; font-weight: 600; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 12px; }
+  .xpbar { height: 10px; border-radius: var(--r-pill); background: var(--soft); border: 1px solid var(--border); overflow: hidden; margin: 10px 0 6px; }
+  .xpbar span { display: block; height: 100%; width: 0; background: var(--lime); transition: width .5s cubic-bezier(.3,1.4,.5,1); }
+  .lvl { display: flex; justify-content: space-between; align-items: baseline; }
+  .lvl b { font-size: 18px; }
+  .badge { display: inline-block; font-size: 11px; padding: 3px 9px; border-radius: var(--r-pill); background: var(--lime-soft); color: #4a5a00; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .badge { background: rgba(199,249,0,.16); color: var(--lime); } }
+  :root[data-theme="dark"] .badge { background: rgba(199,249,0,.16); color: var(--lime); }
+  .toast { position: fixed; top: 64px; left: 50%; transform: translate(-50%, -20px); opacity: 0; pointer-events: none;
+           background: var(--dark); color: #fff; padding: 10px 18px; border-radius: var(--r-pill); font-size: 13px; transition: .35s; z-index: 50; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---------- Tuntu ---------- */
+  .pet { position: fixed; right: 24px; bottom: 16px; z-index: 30; width: 190px; display: flex; flex-direction: column; align-items: center; }
+  .pet[hidden] { display: none; }
+  .pet .stage { position: relative; width: 100%; transform-origin: 50% 100%; }
+  .pet img { width: 100%; display: block; user-select: none; -webkit-user-drag: none; cursor: pointer;
+             filter: drop-shadow(0 10px 14px rgba(0,0,0,.22)); transition: filter .4s; }
+  .pet .ground { position: absolute; left: 14%; right: 14%; bottom: -6px; height: 14px; border-radius: 50%;
+                 background: radial-gradient(closest-side, rgba(0,0,0,.28), transparent); z-index: -1; }
+  .pet .fx { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+  .pet .mark { position: absolute; top: -6px; right: 4px; font-size: 26px; opacity: 0; transform: scale(.4); transition: .25s; }
+  .pet.worried .mark, .pet.sleepy .mark, .pet.thinking .mark { opacity: 1; transform: scale(1); }
+
+  .pet.happy .stage    { animation: breathe 3.4s ease-in-out infinite; }
+  .pet.sleepy .stage   { animation: snooze 4.2s ease-in-out infinite; }
+  .pet.sleepy img      { filter: brightness(.82) saturate(.85) drop-shadow(0 10px 14px rgba(0,0,0,.22)); }
+  .pet.worried .stage  { animation: fret 1.6s ease-in-out infinite; }
+  .pet.worried img     { filter: saturate(.9) drop-shadow(0 10px 14px rgba(0,0,0,.22)); }
+  .pet.thinking .stage { animation: ponder 1.8s ease-in-out infinite; }
+  .pet.celebrate .stage{ animation: hop .55s cubic-bezier(.3,.7,.4,1) 4; }
+  .pet.pat .stage      { animation: squish .5s ease-out 1; }
+  .pet .stage:hover    { translate: 0 -4px; transition: translate .2s; }
+  @keyframes breathe { 0%,100% { transform: scale(1,1) rotate(-.6deg); } 50% { transform: scale(1.012,1.022) rotate(.6deg); } }
+  @keyframes snooze  { 0%,100% { transform: rotate(3deg) scale(1,1); } 50% { transform: rotate(4.5deg) scale(1.01,1.02); } }
+  @keyframes fret    { 0%,100% { transform: rotate(-2deg); } 25% { transform: rotate(2deg) translateX(2px); } 50% { transform: rotate(-2.5deg); } 75% { transform: rotate(1.5deg); } }
+  @keyframes ponder  { 0%,100% { transform: rotate(-3deg) translateY(0); } 50% { transform: rotate(-5deg) translateY(-3px); } }
+  @keyframes hop     { 0% { transform: scale(1.06,.9); } 40% { transform: translateY(-34px) scale(.96,1.08) rotate(-4deg); } 100% { transform: scale(1,1); } }
+  @keyframes squish  { 0% { transform: scale(1.1,.88); } 55% { transform: scale(.96,1.06); } 100% { transform: scale(1); } }
+
+  .bubble { position: relative; max-width: 270px; min-width: 120px; margin-bottom: 10px; padding: 10px 14px; border-radius: 16px 16px 16px 4px;
+            background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); font-size: 13px;
+            align-self: flex-end; animation: pop .22s ease-out; }
+  .bubble:empty, .bubble.off { display: none; }
+  .pet:has(.panel.open) .bubble { display: none; }
+  .bubble.warn { border-color: var(--warn); }
+  .bubble .dots span { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin: 0 2px; animation: dot 1s infinite; }
+  .bubble .dots span:nth-child(2) { animation-delay: .15s; } .bubble .dots span:nth-child(3) { animation-delay: .3s; }
+  @keyframes dot { 0%,80%,100% { transform: translateY(0); opacity: .4; } 40% { transform: translateY(-4px); opacity: 1; } }
+
+  .panel { width: 290px; margin-bottom: 10px; align-self: flex-end; background: var(--surface); border: 1px solid var(--border);
+           border-radius: var(--r-card); box-shadow: var(--shadow); padding: 14px; display: none; }
+  .panel.open { display: block; animation: pop .22s ease-out; }
+  @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.96); } }
+  .panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .panel header b { font-size: 14px; }
+  .panel header .st { font-size: 11px; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .dot.warn { background: var(--warn); } .dot.sleep { background: var(--info); }
+  .panel .log { max-height: 150px; overflow: auto; display: grid; gap: 6px; margin-bottom: 10px; font-size: 13px; }
+  .panel .log p { margin: 0; padding: 8px 10px; border-radius: 12px; background: var(--soft); }
+  .panel .log p.me { background: var(--lime-soft); color: #2d3600; justify-self: end; }
+  .panel .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .panel .chips button { padding: 6px 10px; font-size: 12px; border-radius: var(--r-pill); }
+  .panel .foot { display: flex; justify-content: space-between; margin-top: 10px; font-size: 11px; color: var(--muted); }
+  .linkbtn { background: none; border: 0; padding: 0; color: var(--text-2); text-decoration: underline; font-size: 11px; }
+
+  .mini { position: fixed; right: 24px; bottom: 20px; z-index: 30; width: 60px; height: 60px; border-radius: 50%; border: 3px solid var(--lime);
+          background: #fbe9d0 url("tuntu.webp") 50% 6% / 150% auto no-repeat; box-shadow: 0 6px 20px var(--lime-glow); display: none; }
+  .mini.on { display: block; animation: pop .25s ease-out; }
+
+  .heart, .confetti { position: absolute; pointer-events: none; will-change: transform, opacity; }
+  .heart { font-size: 22px; animation: float 1.2s ease-out forwards; }
+  @keyframes float { to { transform: translate(var(--dx), -90px) scale(1.3); opacity: 0; } }
+  .confetti { width: 8px; height: 12px; border-radius: 2px; animation: fall 1.4s ease-out forwards; }
+  @keyframes fall { to { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; } }
+
+  /* ---------- adoption ---------- */
+  .adopt { position: fixed; inset: 0; z-index: 60; background: rgba(10,11,12,.62); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 16px; }
+  .adopt[hidden] { display: none; }
+  .adopt .box { width: min(420px, 100%); background: var(--surface); border-radius: var(--r-lg); padding: 28px 24px; text-align: center; box-shadow: var(--shadow); }
+  .adopt h3 { margin: 0 0 4px; font-size: 22px; letter-spacing: -.02em; }
+  .adopt p { margin: 0 0 14px; color: var(--text-2); }
+  .egg { width: 110px; height: 140px; margin: 10px auto 14px; border-radius: 50% 50% 48% 48% / 62% 62% 38% 38%;
+         background: radial-gradient(circle at 35% 30%, #fff 0, #fde7c4 38%, #f5b668 100%); position: relative; cursor: pointer; border: 0; padding: 0;
+         box-shadow: inset -8px -10px 18px rgba(180,90,10,.25), 0 12px 24px rgba(0,0,0,.18); animation: wobble 2.4s ease-in-out infinite; }
+  .egg::before, .egg::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #e0782a; opacity: .45; }
+  .egg::before { left: 26px; top: 48px; } .egg::after { right: 24px; top: 74px; width: 12px; height: 12px; }
+  .egg.c1 { animation: crack 0.4s; } .egg.c2 { animation: crack .4s; filter: contrast(1.1); }
+  .egg .crk { position: absolute; left: 10%; right: 10%; top: 46%; height: 3px; background: repeating-linear-gradient(90deg, #7a4210 0 8px, transparent 8px 12px); opacity: 0; transform: rotate(-6deg); }
+  .egg.c1 .crk, .egg.c2 .crk { opacity: .8; } .egg.c2 .crk { height: 5px; }
+  @keyframes wobble { 0%,100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+  @keyframes crack { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-6px) rotate(-5deg); } 75% { transform: translateX(6px) rotate(5deg); } }
+  .adopt input { width: 100%; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--soft); color: var(--text); font: inherit; text-align: center; margin-bottom: 10px; }
+  .adopt .go { width: 100%; padding: 12px; border: 0; border-radius: 14px; background: var(--lime); color: #202124; font-weight: 700; }
+  .adopt .go:disabled { opacity: .45; cursor: not-allowed; }
+  .adopt .hatched { animation: pop .5s ease-out; }
+  .adopt .hatched img { width: 170px; display: block; margin: 0 auto 8px; }
+
+  @media (max-width: 760px) {
+    main { grid-template-columns: repeat(2, 1fr); padding: 0 16px 220px; }
+    .hero, .sim, .petcard { grid-column: span 2; } .stat { grid-column: span 1; }
+    .pet { width: 130px; right: 12px; } .panel { width: min(290px, calc(100vw - 24px)); }
+    .hero h1 { font-size: 22px; } header.top { padding: 12px 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pet .stage, .egg { animation: none !important; }
+    .heart, .confetti { animation-duration: .01s; }
+  }
+</style>
+</head>
+<body>
+<div class="banner"><b>DEMO</b> — Tuntu er UI preview. Shob number simulated, CommerceOS API/database er sathe connected na.</div>
+
+<header class="top">
+  <div class="brand"><i></i> CommerceOS</div>
+  <div style="display:flex;gap:8px">
+    <button class="chip-btn" id="replay">Adoption replay</button>
+    <button class="chip-btn" id="theme" aria-label="Theme toggle">Dark / Light</button>
+  </div>
+</header>
+
+<main>
+  <section class="card hero">
+    <h1 id="hello">Shuvo shokal!</h1>
+    <p id="heroSub">Tuntu apnar dokaner khobor rakhche. Niche er controls diye order, stock, message badliye dekhun, Tuntu er mood bodlabe.</p>
+  </section>
+
+  <section class="card stat"><h2>Pending orders</h2><div class="n" id="s-pending">0</div><small>demo data</small></section>
+  <section class="card stat"><h2>Low stock products</h2><div class="n" id="s-low">0</div><small>demo data</small></section>
+  <section class="card stat"><h2>Unanswered messages</h2><div class="n" id="s-unread">0</div><small>demo data</small></section>
+  <section class="card stat"><h2>Orders today</h2><div class="n" id="s-today">0</div><small>demo data</small></section>
+
+  <section class="card sim">
+    <h2>Demo controls (simulator)</h2>
+    <p style="margin:0;color:var(--text-2)">Real product e eigulo order/inventory/message data theke ashbe. Ekhane button chepe try korun.</p>
+    <div class="row">
+      <button class="pri" id="b-order">+ Notun order</button>
+      <button id="b-confirm">Order confirm (−1 pending)</button>
+      <button id="b-stock">Stock kome gelo</button>
+      <button id="b-restock">Restock</button>
+      <button id="b-msg">+ Customer message</button>
+      <button id="b-reply">Sob message reply</button>
+      <button id="b-night">Raat / Din</button>
+      <button id="b-reset">Reset</button>
+    </div>
+    <div class="note">Tip: Tuntu er upor click korun, ba "Pat" chaap den.</div>
+  </section>
+
+  <section class="card petcard">
+    <h2>Companion</h2>
+    <div class="lvl"><b id="petName">Tuntu</b><span class="badge" id="lvlName">Cub</span></div>
+    <div class="xpbar" aria-label="XP"><span id="xp"></span></div>
+    <div style="display:flex;justify-content:space-between;color:var(--text-2);font-size:12px"><span id="xpTxt">0 XP</span><span id="xpNext"></span></div>
+    <div class="note">XP pay kaj korle: order confirm, message reply, restock. Guilt-trip nai, shudhu celebrate.</div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<!-- Tuntu -->
+<div class="pet happy" id="pet" hidden>
+  <div class="bubble off" id="bubble" aria-live="polite"></div>
+  <div class="panel" id="panel" role="dialog" aria-label="Tuntu assistant">
+    <header>
+      <b id="pName">Tuntu</b>
+      <span class="st"><span class="dot" id="pDot"></span><span id="pStatus">Shob thik ache</span></span>
+    </header>
+    <div class="log" id="log"></div>
+    <div class="chips" id="chips">
+      <button data-q="pending">Pending orders?</button>
+      <button data-q="stock">Stock status</button>
+      <button data-q="msg">Messages</button>
+      <button data-q="sum">Aj er summary</button>
+      <button data-q="pat">Pat 🤚</button>
+    </div>
+    <div class="foot"><span>Demo: simulated data theke uttor</span><button class="linkbtn" id="hide">Hide Tuntu</button></div>
+  </div>
+  <div class="stage" id="stage">
+    <div class="fx" id="fx"></div>
+    <span class="mark" id="mark" aria-hidden="true"></span>
+    <img id="img" src="tuntu.webp" alt="Tuntu, a waving tiger cub companion in a red checkered gamcha" draggable="false">
+    <div class="ground"></div>
+  </div>
+</div>
+<button class="mini" id="mini" aria-label="Show Tuntu"></button>
+
+<!-- Adoption -->
+<div class="adopt" id="adopt">
+  <div class="box" id="adoptBox">
+    <div id="stepEgg">
+      <h3>Apnar companion adopt korun</h3>
+      <p>Dim ta <b>3 bar tap</b> korun, Tuntu hatch korbe.<br><small style="color:var(--muted)">(Real product e prothom real order e hatch hobe)</small></p>
+      <button class="egg" id="egg" aria-label="Tap the egg"><span class="crk"></span></button>
+      <div id="tapHint" style="color:var(--text-2);font-size:13px">Tap 0/3</div>
+    </div>
+    <div id="stepName" hidden>
+      <div class="hatched"><img src="tuntu.webp" alt="Tuntu hatched"></div>
+      <h3>Tuntu hatch korechhe! 🎉</h3>
+      <p>Ekta nam din (chaile Tuntu-i rakhun)</p>
+      <input id="nameIn" maxlength="16" value="Tuntu" aria-label="Pet name">
+      <button class="go" id="adoptGo">Adopt korbo</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const KEY = "tuntu-demo-v1";
+  const store = {
+    get() { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch { return null; } },
+    set(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch { /* storage may be unavailable */ } },
+    clear() { try { localStorage.removeItem(KEY); } catch { /* ignore */ } },
+  };
+
+  const INIT = { pending: 2, low: 1, unread: 3, today: 12, night: false, xp: 0 };
+  const LEVELS = [
+    { name: "Cub", at: 0 }, { name: "Explorer", at: 50 }, { name: "Guardian", at: 150 }, { name: "Champion", at: 300 },
+  ];
+  let S = { ...INIT };
+  let petName = "Tuntu";
+  let transient = null, transientTimer = 0, bubbleTimer = 0, muted = false;
+
+  const pet = $("pet"), bubble = $("bubble"), panel = $("panel"), log = $("log");
+
+  /* ---------- mood: derived from signals, never stored ---------- */
+  function mood() {
+    if (transient) return transient;
+    const worried = S.pending >= 5 || S.low >= 3 || S.unread >= 6;
+    if (S.night && S.pending === 0) return "sleepy";
+    if (worried) return "worried";
+    return "happy";
+  }
+  function levelOf(xp) { let i = 0; LEVELS.forEach((l, k) => { if (xp >= l.at) i = k; }); return i; }
+
+  function summaryText() {
+    const bits = [];
+    if (S.pending) bits.push(`${S.pending} ta order pending`);
+    if (S.low) bits.push(`${S.low} ta product e stock kom`);
+    if (S.unread) bits.push(`${S.unread} ta message uttor dei ni`);
+    return bits;
+  }
+  function idleLine() {
+    const m = mood(), bits = summaryText();
+    if (m === "sleepy") return "Zzz… raat hoye gese. Auto-reply chalu ache, ami ektu ghumai 😴";
+    if (!bits.length) return "Shob clear! Ekhon ektu chill kori 😊";
+    if (m === "worried") return `Boss, ${bits.join(", ")}. Ektu dekhben? 🥺`;
+    return `${bits.join(", ")}. Choto kaj, ami achi sathe 💪`;
+  }
+
+  /* ---------- render ---------- */
+  function render() {
+    const m = mood();
+    pet.className = "pet " + m;
+    $("mark").textContent = m === "worried" ? "❗" : m === "sleepy" ? "💤" : m === "thinking" ? "💭" : "";
+    $("s-pending").textContent = S.pending; $("s-low").textContent = S.low; $("s-unread").textContent = S.unread; $("s-today").textContent = S.today;
+    $("s-pending").classList.toggle("hot", S.pending >= 5); $("s-low").classList.toggle("hot", S.low >= 3); $("s-unread").classList.toggle("hot", S.unread >= 6);
+    const li = levelOf(S.xp), cur = LEVELS[li], next = LEVELS[li + 1];
+    $("lvlName").textContent = cur.name; $("xpTxt").textContent = `${S.xp} XP`;
+    $("xp").style.width = (next ? ((S.xp - cur.at) / (next.at - cur.at)) * 100 : 100) + "%";
+    $("xpNext").textContent = next ? `${next.at - S.xp} XP to ${next.name}` : "Max level";
+    const dot = $("pDot");
+    dot.className = "dot" + (m === "worried" ? " warn" : m === "sleepy" ? " sleep" : "");
+    $("pStatus").textContent = m === "worried" ? "Attention lagbe" : m === "sleepy" ? "Ghumachche" : m === "thinking" ? "Bhabche…" : "Shob thik ache";
+    $("hello").textContent = S.night ? "Shuvo ratri!" : "Shuvo shokal!";
+    $("petName").textContent = petName; $("pName").textContent = petName;
+    document.body.style.setProperty("--tint", m);
+    store.set({ adopted: true, name: petName, xp: S.xp, night: S.night });
+  }
+
+  /* ---------- speech ---------- */
+  function say(html, { warn = false, ms = 5200, dots = false } = {}) {
+    if (muted) return;
+    clearTimeout(bubbleTimer);
+    bubble.classList.toggle("warn", warn);
+    if (dots) bubble.innerHTML = '<span class="dots"><span></span><span></span><span></span></span>';
+    else bubble.textContent = html;
+    bubble.classList.remove("off");
+    if (ms) bubbleTimer = setTimeout(() => bubble.classList.add("off"), ms);
+  }
+  function addLog(text, me = false) {
+    const p = document.createElement("p"); p.textContent = text; if (me) p.className = "me";
+    log.appendChild(p); log.scrollTop = log.scrollHeight;
+  }
+  function toast(t) {
+    const el = $("toast"); el.textContent = t; el.classList.add("show");
+    clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  /* ---------- effects ---------- */
+  function burst(kind) {
+    if (reduce) return;
+    const fx = $("fx"), colors = ["#C7F900", "#F3B63F", "#EF7F82", "#6C9EFF", "#fff"];
+    const n = kind === "heart" ? 6 : 26;
+    for (let i = 0; i < n; i++) {
+      const el = document.createElement("span");
+      if (kind === "heart") {
+        el.className = "heart"; el.textContent = ["💛", "🧡", "❤️"][i % 3];
+        el.style.left = 30 + Math.random() * 40 + "%"; el.style.top = 12 + Math.random() * 14 + "%";
+        el.style.setProperty("--dx", (Math.random() * 80 - 40) + "px");
+        el.style.animationDelay = i * 70 + "ms";
+      } else {
+        el.className = "confetti"; el.style.background = colors[i % colors.length];
+        el.style.left = 50 + (Math.random() * 30 - 15) + "%"; el.style.top = "18%";
+        el.style.setProperty("--dx", (Math.random() * 260 - 130) + "px");
+        el.style.setProperty("--dy", (Math.random() * 120 + 60) + "px");
+        el.style.setProperty("--rot", (Math.random() * 720 - 360) + "deg");
+      }
+      fx.appendChild(el); setTimeout(() => el.remove(), 1700 + i * 70);
+    }
+  }
+  function setTransient(name, ms) {
+    transient = name; render(); clearTimeout(transientTimer);
+    transientTimer = setTimeout(() => { transient = null; render(); }, ms);
+  }
+  function celebrate(text) { setTransient("celebrate", 2300); burst("confetti"); say(text, { ms: 4200 }); }
+
+  /* ---------- XP ---------- */
+  function gainXp(n) {
+    const before = levelOf(S.xp); S.xp += n; const after = levelOf(S.xp);
+    render();
+    if (after > before) {
+      setTimeout(() => { celebrate(`Level up! ${petName} ekhon ${LEVELS[after].name} 🏆`); toast(`Level up → ${LEVELS[after].name}`); }, 350);
+    }
+  }
+
+  /* ---------- simulator actions (real product: events from the API) ---------- */
+  const act = {
+    order() { S.pending++; S.today++; celebrate(`Notun order! 🎉 Ekhon ${S.pending} ta pending.`); },
+    confirm() {
+      if (!S.pending) return say("Confirm korar moto pending order nai 👍", { ms: 3000 });
+      S.pending--; S.xp += 0; gainXp(10); say(S.pending ? `Confirmed ✅ ${S.pending} ta baki.` : "Shob order confirm! Darun 👏", { ms: 3200 });
+    },
+    stock() { S.low++; render(); say(`Stock kombe! ${S.low} ta product er stock kom 📉`, { warn: true }); },
+    restock() { if (!S.low) return say("Restock korar moto kichu nai 👍", { ms: 3000 }); S.low--; gainXp(10); say("Restock hoyeche 📦 Bhalo!", { ms: 3200 }); },
+    msg() { S.unread++; render(); say(`Notun customer message 💬 (${S.unread} ta unanswered)`, { warn: S.unread >= 6 }); },
+    reply() { if (!S.unread) return say("Sob message er uttor deya hoyeche 👍", { ms: 3000 }); const k = S.unread; S.unread = 0; gainXp(5 + k * 2); say(`${k} ta message er uttor dilen 💬✨`, { ms: 3400 }); },
+    night() { S.night = !S.night; render(); say(S.night ? "Raat hoye gese… Zzz 😴" : "Shuprobhat! Notun din ☀️", { ms: 3000 }); },
+    reset() { const keepXp = S.xp; S = { ...INIT, xp: keepXp }; render(); say("Demo data reset hoyeche.", { ms: 2500 }); },
+  };
+  [["b-order", "order"], ["b-confirm", "confirm"], ["b-stock", "stock"], ["b-restock", "restock"],
+   ["b-msg", "msg"], ["b-reply", "reply"], ["b-night", "night"], ["b-reset", "reset"]]
+    .forEach(([id, k]) => $(id).addEventListener("click", () => act[k]()));
+
+  /* ---------- panel / chat ---------- */
+  const answers = {
+    pending: () => S.pending ? `${S.pending} ta order pending. Order page e giye confirm korte paren.` : "Kono pending order nai 🎉",
+    stock: () => S.low ? `${S.low} ta product e stock kom. Restock list dekhi?` : "Shob product e stock thik ache 📦",
+    msg: () => S.unread ? `${S.unread} ta message er uttor dewa hoy nai.` : "Shob message er uttor deya hoyeche 💬",
+    sum: () => { const b = summaryText(); return `Aj ${S.today} ta order ashechhe (demo). ` + (b.length ? b.join(", ") + "." : "Baki sob clear 😊"); },
+  };
+  function ask(q, label) {
+    addLog(label, true);
+    if (q === "pat") return patPet();
+    setTransient("thinking", 900); say("", { dots: true, ms: 0 });
+    setTimeout(() => { bubble.classList.add("off"); addLog(answers[q]()); }, 950);
+  }
+  $("chips").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) ask(b.dataset.q, b.textContent); });
+
+  function patPet() {
+    burst("heart"); pet.classList.remove("pat"); void pet.offsetWidth; pet.classList.add("pat");
+    gainXp(1);
+    addLog(["Hehe, valo lage! 🧡", "Aro ektu pat koro 🥹", "Tomar jonno aj kaj kore dibo 💪"][Math.floor(Math.random() * 3)]);
+  }
+
+  $("img").addEventListener("click", () => {
+    const open = panel.classList.toggle("open");
+    if (open) { if (!log.children.length) addLog(`Hi! Ami ${petName} 👋 ${idleLine()}`); bubble.classList.add("off"); }
+  });
+  $("hide").addEventListener("click", () => { pet.hidden = true; panel.classList.remove("open"); $("mini").classList.add("on"); });
+  $("mini").addEventListener("click", () => { $("mini").classList.remove("on"); pet.hidden = false; say(`Ami ferot ashlam! ${idleLine()}`); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") panel.classList.remove("open"); });
+
+  /* ---------- periodic gentle nudge (only when something needs attention) ---------- */
+  setInterval(() => {
+    if (pet.hidden || panel.classList.contains("open") || transient) return;
+    if (mood() === "worried") say(idleLine(), { warn: true, ms: 5000 });
+  }, 22000);
+
+  /* ---------- theme ---------- */
+  $("theme").addEventListener("click", () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+  });
+
+  /* ---------- adoption ---------- */
+  let taps = 0;
+  function startAdoption() {
+    taps = 0; $("egg").className = "egg"; $("tapHint").textContent = "Tap 0/3";
+    $("stepEgg").hidden = false; $("stepName").hidden = true; $("adopt").hidden = false; pet.hidden = true;
+  }
+  $("egg").addEventListener("click", () => {
+    taps++; $("egg").className = "egg c" + Math.min(taps, 2); $("tapHint").textContent = `Tap ${Math.min(taps, 3)}/3`;
+    if (taps >= 3) setTimeout(() => { $("stepEgg").hidden = true; $("stepName").hidden = false; $("nameIn").focus(); }, 350);
+  });
+  $("adoptGo").addEventListener("click", () => {
+    petName = ($("nameIn").value.trim() || "Tuntu").slice(0, 16);
+    $("adopt").hidden = true; pet.hidden = false; S.xp = Math.max(S.xp, 0);
+    render(); setTimeout(() => celebrate(`Hi! Ami ${petName} 👋 Apnar dokan ami dekhe rakhbo!`), 250);
+  });
+  $("replay").addEventListener("click", () => { store.clear(); panel.classList.remove("open"); log.textContent = ""; S = { ...INIT }; startAdoption(); });
+
+  /* ---------- boot ---------- */
+  const saved = store.get();
+  if (saved && saved.adopted) {
+    petName = saved.name || "Tuntu"; S.xp = saved.xp || 0; S.night = !!saved.night;
+    $("adopt").hidden = true; pet.hidden = false; render();
+    setTimeout(() => say(`Welcome back! ${idleLine()}`, { warn: mood() === "worried" }), 600);
+  } else { render(); startAdoption(); }
+})();
+</script>
+</body>
+</html>
