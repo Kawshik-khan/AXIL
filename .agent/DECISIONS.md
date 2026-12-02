@@ -2563,3 +2563,35 @@ workspace-wide daily summary (ADR-132) can't do that: it is one text for everyon
 - The workspace daily summary alert stays; a person who wants their own report schedules one.
 - No email or Telegram delivery for personal reports (Telegram chats are shared; email isn't built).
 - Stub-tested only; no app exists yet.
+
+## ADR-135: The Phone's List Screens (Orders, Low Stock, Inbox)
+
+**Date:** 2026-12-02 · **Status:** Accepted
+
+### Context
+The owner app's Orders, Low stock and Inbox screens need small, paged answers over a phone connection, with the same
+permissions and numbers as the web and the Owner Assistant. Most of it already existed; the plan's phase 6 closes the
+gaps rather than adding parallel endpoints.
+
+### Decision
+- **Orders** stay on `GET /api/v1/orders` (`orders.read`). Its query is now parsed: a page is 1–100 orders, with
+  out-of-range or non-numeric `limit`/`offset` clamped (never refused, never read as the whole table, as the
+  zero-hydration suite already required). `fields=summary` gives one light row per order — number, statuses, total,
+  customer name, district, source, time — without phone numbers, address lines, notes or items. Keyset paging
+  (`cursor`, empty for the first page) gives `next_cursor`.
+- **Low stock**: `GET /api/v1/mobile/low-stock` (`inventory.read`, up to 50) returns the Owner Assistant's low-stock
+  computation (`lowStockRows`, now shared): items at or below their reorder point or sold out, 30-day sales and days of
+  stock left, soonest to run out first, with the variant id for the app. The assistant's tool output is unchanged
+  except that it never carries ids.
+- **Inbox**: the app's tabs use the existing `GET /api/v1/social/conversations?view=inbox&queue=…` — "Waiting on you"
+  `NEEDS_PERSON`, "AI handling" `AGENT`, "Done" `DONE`, "All" `OPEN` — with its own permission
+  (`social.conversation.read`) and paging; nothing new was needed.
+
+### Consequences
+- Summary rows fill the customer's name with one tenant-scoped read of the page's customers (keyset pages return bare
+  orders). A search longer than 200 characters is cut, not refused; other filter values have length limits. An empty
+  `cursor=` now means keyset paging (no caller sent it before), a page above 100 is capped, and a repeated key takes its
+  last value.
+- Known gap, not new: keyset search on Postgres matches order number and notes, not the customer's name or phone; the
+  app should search with offset paging (no `cursor`) until that is fixed.
+- With phases 1–6 (ADR-130…135) the backend plan for the owner app is complete; the app itself is not built.
