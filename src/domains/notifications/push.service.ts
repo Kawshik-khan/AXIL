@@ -19,7 +19,8 @@ import { logger } from "@/lib/logger";
 import { outboundRequest } from "@/lib/outbound-http";
 import { decryptCredential, encryptCredential, keyedDigest } from "@/lib/security";
 import { AuditService } from "@/domains/audit/service";
-import { ALERT_PERMISSION, ALERT_ROUTES, ALERT_TITLES, isAlertKey, sessionMayReceive } from "@/domains/notifications/alert-access";
+import { ALERT_PERMISSION, ALERT_ROUTES, ALERT_TITLES, isAlertKey, sessionHasPermission, sessionMayReceive } from "@/domains/notifications/alert-access";
+import type { Permission } from "@/lib/permissions";
 import { NotificationService } from "@/domains/notifications/notification.service";
 import { ValidationError } from "@/lib/errors";
 import type { RequestContext } from "@/lib/context";
@@ -100,17 +101,62 @@ export class PushService {
       result.reason = "This alert is switched off.";
       return result;
     }
+    return PushService.deliverTo(
+      alert,
+      () => PushService.recipients(alert.tenant_id, alertKey, now),
+      { title: ALERT_TITLES[alertKey], body: alert.text, data: { alert_id: alert.id, alert_key: alertKey, route: ALERT_ROUTES[alertKey] } },
+      now
+    );
+  }
+
+  /**
+   * A scheduled report to the phones of the one person it is for (ADR-134), if they may still see its data. Recorded in
+   * push_deliveries under the report's id. Never throws.
+   */
+  public static async deliverToUser(
+    ref: { tenant_id: string; id: string },
+    userId: string,
+    permission: Permission,
+    message: { title: string; body: string; data: Record<string, string> },
+    now = Date.now()
+  ): Promise<PushDispatchResult> {
+    return PushService.deliverTo(
+      ref,
+      () =>
+        db.findTenantById(ref.tenant_id)?.status !== "ACTIVE"
+          ? []
+          : db.getEnabledPushDevices(ref.tenant_id).filter((d) => {
+              if (d.user_id !== userId) return false;
+              const session = db.findMobileSession(d.mobile_session_id);
+              return session?.user_id === d.user_id && session.tenant_id === d.tenant_id && sessionHasPermission(session, permission, now);
+            }),
+      message,
+      now
+    );
+  }
+
+  /**
+   * Sends one message to the devices `pick` returns, once each: delivery rows are committed (SENDING) before Expo is
+   * called, so a crash can't lead to a second send. Never throws.
+   */
+  private static async deliverTo(
+    ref: { tenant_id: string; id: string },
+    pick: () => PushDeviceRecord[],
+    message: { title: string; body: string; data: Record<string, string> },
+    now: number
+  ): Promise<PushDispatchResult> {
+    const result: PushDispatchResult = { recipients: 0, sent: 0, not_sent: 0, failed: 0 };
     try {
       const deliveries = await db.unit(async () => {
-        const already = new Set(db.getPushDeliveriesForAlert(alert.tenant_id, alert.id).map((d) => d.device_id));
-        const devices = PushService.recipients(alert.tenant_id, alertKey, now).filter((d) => !already.has(d.id));
+        const already = new Set(db.getPushDeliveriesForAlert(ref.tenant_id, ref.id).map((d) => d.device_id));
+        const devices = pick().filter((d) => !already.has(d.id));
         const configured = pushConfigured();
         return devices.map((device) => ({
           device,
           delivery: db.createPushDelivery({
             id: `pdl_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
-            tenant_id: alert.tenant_id,
-            alert_id: alert.id,
+            tenant_id: ref.tenant_id,
+            alert_id: ref.id,
             user_id: device.user_id,
             device_id: device.id,
             status: configured ? "SENDING" : "NOT_SENT",
@@ -131,9 +177,9 @@ export class PushService {
         const batch = deliveries.slice(i, i + SEND_BATCH);
         const messages = batch.map(({ device }) => ({
           to: decryptCredential<{ token: string }>(device.token_encrypted).token,
-          title: ALERT_TITLES[alertKey],
-          body: alert.text.slice(0, 180),
-          data: { alert_id: alert.id, alert_key: alertKey, route: ALERT_ROUTES[alertKey] },
+          title: message.title,
+          body: message.body.slice(0, 180),
+          data: message.data,
           sound: "default",
           priority: "high",
           channelId: "alerts",
@@ -157,11 +203,11 @@ export class PushService {
         }, () => true);
       }
     } catch (err) {
-      logger.warn("push.deliver_failed", { tenant_id: alert.tenant_id, alert_id: alert.id, error: (err as Error).name });
+      logger.warn("push.deliver_failed", { tenant_id: ref.tenant_id, alert_id: ref.id, error: (err as Error).name });
       result.failed = Math.max(result.failed, result.recipients - result.sent - result.not_sent);
       result.reason = "Push delivery could not be completed.";
       // Nothing is left SENDING: never re-sent, and the record says it failed (it may still have arrived)
-      await db.unit(async () => PushService.abandonDeliveries(alert), () => true).catch(() => undefined);
+      await db.unit(async () => PushService.abandonDeliveries(ref), () => true).catch(() => undefined);
     }
     return result;
   }
@@ -221,7 +267,7 @@ export class PushService {
   }
 
   /** Deliveries a crashed worker left SENDING for an abandoned alert: never re-sent. Call inside a unit. */
-  public static abandonDeliveries(alert: OwnerAlertRecord): number {
+  public static abandonDeliveries(alert: { tenant_id: string; id: string }): number {
     let n = 0;
     for (const d of db.getPushDeliveriesForAlert(alert.tenant_id, alert.id)) {
       if (d.status !== "SENDING") continue;

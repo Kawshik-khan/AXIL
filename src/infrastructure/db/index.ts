@@ -28,6 +28,7 @@ import type { NotificationSettingsRecord } from "@/types/notifications";
 import type { OwnerAlertRecord, OwnerAssistantTurnRecord } from "@/types/owner-assistant";
 import type { MobileSessionRecord } from "@/types/mobile-auth";
 import type { AlertReadMarkerRecord, PushDeliveryRecord, PushDeviceRecord } from "@/types/push";
+import type { GeneratedReportRecord, ReportScheduleRecord } from "@/types/reports";
 import {
   NetworkDeliveryReputationRecord,
   OrderRtoEvaluationRecord,
@@ -484,6 +485,8 @@ export interface DatabaseSchema {
   push_devices: PushDeviceRecord[];
   push_deliveries: PushDeliveryRecord[];
   alert_read_markers: AlertReadMarkerRecord[];
+  report_schedules: ReportScheduleRecord[];
+  generated_reports: GeneratedReportRecord[];
   csp_reports: CspReportRecord[];
   agent_tool_calls: AgentToolCallRecord[];
   agent_prompts: AgentPrompt[];
@@ -1437,6 +1440,8 @@ export class CommerceDatabase {
       push_devices: parsed.push_devices || [],
       push_deliveries: parsed.push_deliveries || [],
       alert_read_markers: parsed.alert_read_markers || [],
+      report_schedules: parsed.report_schedules || [],
+      generated_reports: parsed.generated_reports || [],
       csp_reports: parsed.csp_reports || [],
       agent_tool_calls: parsed.agent_tool_calls || [],
       agent_prompts: parsed.agent_prompts || [],
@@ -1762,6 +1767,8 @@ export class CommerceDatabase {
       push_devices: [],
       push_deliveries: [],
       alert_read_markers: [],
+      report_schedules: [],
+      generated_reports: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],
@@ -6826,6 +6833,83 @@ export class CommerceDatabase {
     return removed;
   }
 
+  // ---- Scheduled reports (ADR-134)
+  public createReportSchedule(schedule: ReportScheduleRecord): ReportScheduleRecord {
+    this.data.report_schedules.push(schedule);
+    this.persist(["report_schedules"]);
+    return schedule;
+  }
+
+  public findReportSchedule(tenantId: string, id: string): ReportScheduleRecord | undefined {
+    return this.data.report_schedules.find((s) => s.tenant_id === tenantId && s.id === id);
+  }
+
+  public getReportSchedulesForUser(tenantId: string, userId: string): ReportScheduleRecord[] {
+    return this.data.report_schedules.filter((s) => s.tenant_id === tenantId && s.user_id === userId);
+  }
+
+  /** Enabled schedules due at or before `nowIso`, all workspaces (the scheduled-reports job). */
+  public getDueReportSchedules(nowIso: string, limit = 200): ReportScheduleRecord[] {
+    return this.data.report_schedules
+      .filter((s) => s.enabled && s.next_run_at <= nowIso)
+      .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))
+      .slice(0, limit);
+  }
+
+  public updateReportSchedule(tenantId: string, id: string, patch: Partial<ReportScheduleRecord>): ReportScheduleRecord | undefined {
+    const idx = this.data.report_schedules.findIndex((s) => s.tenant_id === tenantId && s.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, user_id: _user, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _user; void _created;
+    this.data.report_schedules[idx] = { ...this.data.report_schedules[idx], ...rest, updated_at: new Date().toISOString() };
+    this.persist(["report_schedules"]);
+    return this.data.report_schedules[idx];
+  }
+
+  public deleteReportSchedule(tenantId: string, id: string): boolean {
+    const before = this.data.report_schedules.length;
+    this.data.report_schedules = this.data.report_schedules.filter((s) => !(s.tenant_id === tenantId && s.id === id));
+    const removed = before !== this.data.report_schedules.length;
+    if (removed) this.persist(["report_schedules"]);
+    return removed;
+  }
+
+  /** Stores a report unless one exists for the same schedule and slot; returns the stored one either way. */
+  public insertGeneratedReportOnce(report: GeneratedReportRecord): { report: GeneratedReportRecord; created: boolean } {
+    const existing = this.data.generated_reports.find((r) => r.tenant_id === report.tenant_id && r.schedule_id === report.schedule_id && r.slot === report.slot);
+    if (existing) return { report: existing, created: false };
+    this.data.generated_reports.push(report);
+    this.persist(["generated_reports"]);
+    return { report, created: true };
+  }
+
+  public findGeneratedReport(tenantId: string, id: string): GeneratedReportRecord | undefined {
+    return this.data.generated_reports.find((r) => r.tenant_id === tenantId && r.id === id);
+  }
+
+  /** One person's reports, newest first (then by id), only the given types, after the `after` position. */
+  public getGeneratedReportsPage(
+    tenantId: string,
+    userId: string,
+    types: readonly string[],
+    options: { after?: { created_at: string; id: string }; limit: number }
+  ): GeneratedReportRecord[] {
+    const wanted = new Set(types);
+    const after = options.after;
+    return this.data.generated_reports
+      .filter((r) => r.tenant_id === tenantId && r.user_id === userId && wanted.has(r.report_type) && (!after || r.created_at < after.created_at || (r.created_at === after.created_at && r.id < after.id)))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+      .slice(0, options.limit);
+  }
+
+  public purgeGeneratedReports(cutoff: string): number {
+    const before = this.data.generated_reports.length;
+    this.data.generated_reports = this.data.generated_reports.filter((r) => r.created_at >= cutoff);
+    const removed = before - this.data.generated_reports.length;
+    if (removed) this.persist(["generated_reports"]);
+    return removed;
+  }
+
   // ---- Scheduled job runs (FX-99 Part B), platform scope
   public findJobRun(id: string): JobRunRecord | undefined {
     return this.data.job_runs.find((r) => r.id === id);
@@ -10110,6 +10194,8 @@ export class CommerceDatabase {
       push_devices: [],
       push_deliveries: [],
       alert_read_markers: [],
+      report_schedules: [],
+      generated_reports: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],

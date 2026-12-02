@@ -19,6 +19,8 @@ export const OUTBOX_DAYS = 30;
 export const OWNER_ASSISTANT_DAYS = 30;
 /** Ended mobile sessions (ADR-130). */
 export const MOBILE_SESSION_KEEP_DAYS = 30;
+/** Built scheduled reports (ADR-134). */
+export const GENERATED_REPORT_DAYS = 90;
 
 export interface PurgeResult {
   tool_payloads_cleared: number;
@@ -33,6 +35,7 @@ export interface PurgeResult {
   mobile_sessions_deleted: number;
   push_deliveries_deleted: number;
   push_devices_deleted: number;
+  generated_reports_deleted: number;
   retention_days: number | null;
 }
 
@@ -46,7 +49,7 @@ export class RetentionService {
   public static purge(now = Date.now(), env: NodeJS.ProcessEnv = process.env): PurgeResult {
     const data = db.data;
     const before = (days: number) => new Date(now - days * DAY).toISOString();
-    const result: PurgeResult = { tool_payloads_cleared: 0, shadow_replies_removed: 0, agent_jobs_deleted: 0, outbox_rows_deleted: 0, job_runs_deleted: 0, messages_deleted: 0, agent_runs_deleted: 0, owner_assistant_turns_deleted: 0, owner_alerts_deleted: 0, mobile_sessions_deleted: 0, push_deliveries_deleted: 0, push_devices_deleted: 0, retention_days: messageRetentionDays(env) };
+    const result: PurgeResult = { tool_payloads_cleared: 0, shadow_replies_removed: 0, agent_jobs_deleted: 0, outbox_rows_deleted: 0, job_runs_deleted: 0, messages_deleted: 0, agent_runs_deleted: 0, owner_assistant_turns_deleted: 0, owner_alerts_deleted: 0, mobile_sessions_deleted: 0, push_deliveries_deleted: 0, push_devices_deleted: 0, generated_reports_deleted: 0, retention_days: messageRetentionDays(env) };
 
     const payloadCutoff = before(TOOL_PAYLOAD_DAYS);
     for (const call of data.agent_tool_calls) {
@@ -88,6 +91,7 @@ export class RetentionService {
     result.mobile_sessions_deleted = db.purgeMobileSessions(before(MOBILE_SESSION_KEEP_DAYS));
     result.push_deliveries_deleted = db.purgePushDeliveries(ownerCutoff);
     result.push_devices_deleted = db.purgePushDevices(before(MOBILE_SESSION_KEEP_DAYS));
+    result.generated_reports_deleted = db.purgeGeneratedReports(before(GENERATED_REPORT_DAYS));
 
     if (result.retention_days !== null) {
       const cutoff = before(result.retention_days);

@@ -58,6 +58,11 @@ export function readableAlertKeys(permissions: readonly string[]): NotificationA
  * and the role holds the alert's permission.
  */
 export function sessionMayReceive(session: MobileSessionRecord | undefined, alertKey: NotificationAlertKey, now = Date.now()): boolean {
+  return sessionHasPermission(session, ALERT_PERMISSION[alertKey], now);
+}
+
+/** sessionMayReceive for any permission (a scheduled report needs the permission of its report type). */
+export function sessionHasPermission(session: MobileSessionRecord | undefined, permission: Permission, now = Date.now()): boolean {
   if (!session) return false;
   const user = db.findUserById(session.user_id);
   if (!user || user.status !== "ACTIVE") return false;
@@ -65,7 +70,7 @@ export function sessionMayReceive(session: MobileSessionRecord | undefined, aler
   if (db.findTenantById(session.tenant_id)?.status !== "ACTIVE") return false;
   const membership = db.findMembership(session.tenant_id, session.user_id);
   if (!membership || membership.status === "SUSPENDED" || membership.id !== session.membership_id) return false;
-  return RbacService.getPermissionsForRole(membership.role).includes(ALERT_PERMISSION[alertKey]);
+  return RbacService.getPermissionsForRole(membership.role).includes(permission);
 }
 
 /** Someone signed in to the mobile app in this workspace may read this alert (so it is worth recording). */

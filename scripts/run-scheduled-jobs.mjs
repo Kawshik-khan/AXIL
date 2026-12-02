@@ -5,7 +5,7 @@
  *
  * Calls POST /api/v1/jobs/<job>/run for every job. The server runs a job at most once per its own time bucket
  * (monitoring every 5 min, webhook-reconcile and outbound-redeliver every 10 min, courier-poll and push-receipts every 30 min, webhook-canary hourly,
- * daily-report and low-stock hourly at the shop's local hour,
+ * daily-report, low-stock and scheduled-reports hourly at the shop's local hour,
  * rto-followup, retention-purge and knowledge-reindex daily, cod-reconciliation weekly); a call inside a bucket that
  * already ran returns the stored result, so calling them all every time is safe and cheap.
  *
@@ -29,6 +29,7 @@ const JOB_NAMES = [
   "webhook-canary",
   "outbound-redeliver",
   "push-receipts",
+  "scheduled-reports",
 ];
 
 const TIMEOUT_MS = 120_000;

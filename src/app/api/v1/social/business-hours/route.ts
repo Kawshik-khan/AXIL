@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { parseOrThrow, readJson } from "@/lib/validation";
 import { extractRequestContext, apiSuccess, apiError } from "@/lib/api-response";
 import { QuickReplyService } from "@/domains/social/templates/quick-reply.service";
@@ -8,7 +9,7 @@ const TIME = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 // FX-12: without a schema the whole body (including tenant_id) was merged into the stored record.
 const BusinessHoursPatch = z
   .object({
-    timezone: z.string().min(1).max(64),
+    timezone: z.string().min(1).max(64).refine(isValidTimeZone, { message: "timezone must be an IANA time zone such as Asia/Dhaka." }),
     schedule: z
       .array(
         z

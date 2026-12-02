@@ -2524,3 +2524,42 @@ connection, with the same numbers the Owner Assistant gives, and an app needs to
 - The app needs three calls to open (config, home, alerts) and refreshes Home on pull-to-refresh; nothing is cached on
   the server.
 - Stub-tested only; no app exists yet.
+
+## ADR-134: Scheduled Reports for One Person
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+The owner app shows a "Reports" screen where a person picks a report, how often and when, and reads past ones. The
+workspace-wide daily summary (ADR-132) can't do that: it is one text for everyone who may see it, at a fixed hour.
+
+### Decision
+- **A schedule belongs to one person** (`report_schedules`): report type (`sales_summary`, `orders_delivery`,
+  `cod_payments`, `stock`), daily / weekly (weekday) / monthly (day 1–28, so every month has it), an hour in the shop's
+  timezone, whether to push a notice. Creating one, or changing or turning it on, needs the permission of that report's
+  data (`analytics.read`, `shipments.read`, `payments.read`, `inventory.read`, checked with `assertCan`); turning it off
+  or deleting it needs none (it only stops something). At most 10 per person. Routes:
+  `GET/POST /api/v1/reports/schedules`, `PATCH/DELETE /api/v1/reports/schedules/{id}`; anyone else's is 404.
+- **The `scheduled-reports` job** (hourly) builds due reports with the person's permissions at that moment
+  (`ownerPrincipalFor`). Someone who lost access gets nothing and the schedule turns itself off with a reason; a
+  suspended or paused workspace gets nothing this time and the schedule moves on. Figures come from the Owner
+  Assistant's read tools (the same numbers as Home and the assistant); optional parts the person can't see are null.
+  A daily report before noon covers yesterday, from noon on today so far; weekly the last 7 days; monthly last month.
+- **Reports** (`generated_reports`, one per schedule and run slot) are visible only to their person and only while they
+  may still see that type: `GET /api/v1/reports/generated` (cursor, a headline per report) and
+  `GET /api/v1/reports/generated/{id}`. Purged after 90 days.
+- **Push** goes only to that person's phones whose session may still see the data (`PushService.deliverToUser`, the
+  same once-only delivery as alerts, recorded under the report's id): "<Report> is ready" and a one-line headline.
+
+- **Robustness (security review):** one schedule can never stop the job for others (each runs in its own try; a
+  failing one moves a day on); a workspace time zone must be a real IANA zone when saved (tenant settings, platform
+  tenant create, business hours) and readers fall back to Asia/Dhaka; the job re-reads the schedule before saving, so a
+  report deleted, paused or changed meanwhile isn't stored or pushed; a "today" report that runs after the local day
+  changed reports that day as "yesterday"; a schedule remembers the membership it was made under, so a member removed
+  and invited again gets a stopped schedule; parts stored under a second permission (returns, sales by payment method)
+  are hidden when read without it; customer e-mail addresses in return reasons are masked like phone numbers.
+
+### Consequences
+- The workspace daily summary alert stays; a person who wants their own report schedules one.
+- No email or Telegram delivery for personal reports (Telegram chats are shared; email isn't built).
+- Stub-tested only; no app exists yet.

@@ -25,6 +25,7 @@ import { inventoryRepository } from "@/domains/inventory/inventory.repository";
 import { loadOrderRows } from "@/infrastructure/db/tenant-rows";
 import { NotificationService } from "@/domains/notifications/notification.service";
 import { PushService } from "@/domains/notifications/push.service";
+import { ReportScheduleService } from "@/domains/reports/report-schedule.service";
 import { OwnerAlertService } from "@/domains/notifications/owner-alerts.service";
 import type { NotificationAlertKey } from "@/types/notifications";
 import { runConnectionHealth } from "@/domains/connectors/connection-lifecycle";
@@ -284,6 +285,14 @@ export const JOBS: Record<string, JobDefinition> = {
     cadenceMs: HOUR,
     async run(now) {
       return { ...(await runWebhookCanary(now)) };
+    },
+  },
+
+  /** Hourly: builds the reports people scheduled for this hour in their shop's timezone (ADR-134). */
+  "scheduled-reports": {
+    cadenceMs: HOUR,
+    async run(now) {
+      return { ...(await ReportScheduleService.runDue(now)) };
     },
   },
 

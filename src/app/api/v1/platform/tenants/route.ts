@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { apiSuccess, apiError, extractPlatformContext } from "@/lib/api-response";
 import { PlatformTenantService } from "@/domains/platform";
 import { parseOrThrow, readJson } from "@/lib/validation";
@@ -39,7 +40,7 @@ const ProvisionBody = z
     owner_email: z.string().trim().email().max(200),
     owner_name: z.string().trim().min(1).max(120),
     currency: z.string().trim().length(3).optional(),
-    timezone: z.string().trim().max(60).optional(),
+    timezone: z.string().trim().max(60).refine(isValidTimeZone, { message: "timezone must be an IANA time zone such as Asia/Dhaka." }).optional(),
     country: z.string().trim().length(2).optional(),
     start_trial: z.boolean().optional(),
   })

@@ -219,7 +219,12 @@ export const OWNER_TOOLS: Record<string, OwnerTool> = {
       for (const r of returns) {
         byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
         // Customer-written: phone or order-like digit runs are masked (the answer may go to a group chat)
-        const reason = (r.reason || "not given").trim().toLowerCase().replace(/[+\d][\d\s-]{5,}\d/g, "[number]").slice(0, 80);
+        const reason = (r.reason || "not given")
+          .trim()
+          .toLowerCase()
+          .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
+          .replace(/[+\d][\d\s-]{5,}\d/g, "[number]")
+          .slice(0, 80);
         reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
       }
       const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([reason, count]) => ({ reason, count }));
