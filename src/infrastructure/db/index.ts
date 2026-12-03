@@ -26,6 +26,9 @@ import type {
 import { ConnectorConfigRecord, ConnectionResource, EXCLUSIVE_RESOURCE_KINDS, type ConnectionResourceKind } from "@/types/connector";
 import type { NotificationSettingsRecord } from "@/types/notifications";
 import type { OwnerAlertRecord, OwnerAssistantTurnRecord } from "@/types/owner-assistant";
+import type { MobileSessionRecord } from "@/types/mobile-auth";
+import type { AlertReadMarkerRecord, PushDeliveryRecord, PushDeviceRecord } from "@/types/push";
+import type { GeneratedReportRecord, ReportScheduleRecord } from "@/types/reports";
 import {
   NetworkDeliveryReputationRecord,
   OrderRtoEvaluationRecord,
@@ -478,6 +481,12 @@ export interface DatabaseSchema {
   notification_settings: NotificationSettingsRecord[];
   owner_assistant_turns: OwnerAssistantTurnRecord[];
   owner_alerts: OwnerAlertRecord[];
+  mobile_sessions: MobileSessionRecord[];
+  push_devices: PushDeviceRecord[];
+  push_deliveries: PushDeliveryRecord[];
+  alert_read_markers: AlertReadMarkerRecord[];
+  report_schedules: ReportScheduleRecord[];
+  generated_reports: GeneratedReportRecord[];
   csp_reports: CspReportRecord[];
   agent_tool_calls: AgentToolCallRecord[];
   agent_prompts: AgentPrompt[];
@@ -1427,6 +1436,12 @@ export class CommerceDatabase {
       notification_settings: parsed.notification_settings || [],
       owner_assistant_turns: parsed.owner_assistant_turns || [],
       owner_alerts: parsed.owner_alerts || [],
+      mobile_sessions: parsed.mobile_sessions || [],
+      push_devices: parsed.push_devices || [],
+      push_deliveries: parsed.push_deliveries || [],
+      alert_read_markers: parsed.alert_read_markers || [],
+      report_schedules: parsed.report_schedules || [],
+      generated_reports: parsed.generated_reports || [],
       csp_reports: parsed.csp_reports || [],
       agent_tool_calls: parsed.agent_tool_calls || [],
       agent_prompts: parsed.agent_prompts || [],
@@ -1748,6 +1763,12 @@ export class CommerceDatabase {
       notification_settings: [],
       owner_assistant_turns: [],
       owner_alerts: [],
+      mobile_sessions: [],
+      push_devices: [],
+      push_deliveries: [],
+      alert_read_markers: [],
+      report_schedules: [],
+      generated_reports: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],
@@ -6615,6 +6636,42 @@ export class CommerceDatabase {
     return this.data.owner_alerts.filter((a) => a.status === status);
   }
 
+  /** One page of a workspace's alerts, newest first (then by id), only the given keys, after the `after` position. */
+  public getOwnerAlertsPage(
+    tenantId: string,
+    keys: readonly string[],
+    options: { after?: { created_at: string; id: string }; limit: number }
+  ): OwnerAlertRecord[] {
+    const wanted = new Set(keys);
+    const after = options.after;
+    return this.data.owner_alerts
+      .filter((a) => a.tenant_id === tenantId && wanted.has(a.alert_key) && (!after || a.created_at < after.created_at || (a.created_at === after.created_at && a.id < after.id)))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+      .slice(0, options.limit);
+  }
+
+  /** How many of the given keys' alerts were created after `after` (capped). */
+  public countOwnerAlertsAfter(tenantId: string, keys: readonly string[], after: string, cap = 100): number {
+    const wanted = new Set(keys);
+    let n = 0;
+    for (const a of this.data.owner_alerts) {
+      if (a.tenant_id === tenantId && wanted.has(a.alert_key) && a.created_at > after && ++n >= cap) break;
+    }
+    return n;
+  }
+
+  public findAlertReadMarker(tenantId: string, userId: string): AlertReadMarkerRecord | undefined {
+    return this.data.alert_read_markers.find((m) => m.tenant_id === tenantId && m.user_id === userId);
+  }
+
+  public saveAlertReadMarker(marker: AlertReadMarkerRecord): AlertReadMarkerRecord {
+    const idx = this.data.alert_read_markers.findIndex((m) => m.tenant_id === marker.tenant_id && m.user_id === marker.user_id);
+    if (idx === -1) this.data.alert_read_markers.push(marker);
+    else this.data.alert_read_markers[idx] = { ...marker, id: this.data.alert_read_markers[idx].id };
+    this.persist(["alert_read_markers"]);
+    return marker;
+  }
+
   public getOwnerAlerts(tenantId: string, limit = 50): OwnerAlertRecord[] {
     return this.data.owner_alerts
       .filter((a) => a.tenant_id === tenantId)
@@ -6628,6 +6685,228 @@ export class CommerceDatabase {
     this.data.owner_alerts = this.data.owner_alerts.filter((a) => a.status === "PENDING" || a.created_at >= cutoff);
     const removed = before - this.data.owner_alerts.length;
     if (removed) this.persist(["owner_alerts"]);
+    return removed;
+  }
+
+  // ---- Mobile app sessions (ADR-130)
+  public createMobileSession(session: MobileSessionRecord): MobileSessionRecord {
+    this.data.mobile_sessions.push(session);
+    this.persist(["mobile_sessions"]);
+    return session;
+  }
+
+  /** By id alone: a refresh request carries no session yet. Callers check the user and tenant on the record. */
+  public findMobileSession(id: string): MobileSessionRecord | undefined {
+    return this.data.mobile_sessions.find((s) => s.id === id);
+  }
+
+  public updateMobileSession(tenantId: string, id: string, patch: Partial<MobileSessionRecord>): MobileSessionRecord | undefined {
+    const idx = this.data.mobile_sessions.findIndex((s) => s.tenant_id === tenantId && s.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, user_id: _user, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _user; void _created;
+    this.data.mobile_sessions[idx] = { ...this.data.mobile_sessions[idx], ...rest };
+    this.persist(["mobile_sessions"]);
+    return this.data.mobile_sessions[idx];
+  }
+
+  /** Every session record in one workspace, revoked and expired ones included. */
+  public getMobileSessionsForTenant(tenantId: string): MobileSessionRecord[] {
+    return this.data.mobile_sessions.filter((s) => s.tenant_id === tenantId);
+  }
+
+  /** Every session record of one user in one workspace, revoked and expired ones included. */
+  public getMobileSessionsForUser(tenantId: string, userId: string): MobileSessionRecord[] {
+    return this.data.mobile_sessions.filter((s) => s.tenant_id === tenantId && s.user_id === userId);
+  }
+
+  /** Marks every live session of a user (all workspaces) revoked. Returns the ids it changed. */
+  public revokeMobileSessionsForUser(userId: string, reason: MobileSessionRecord["revoked_reason"], at = new Date().toISOString()): string[] {
+    const changed: string[] = [];
+    this.data.mobile_sessions = this.data.mobile_sessions.map((s) => {
+      if (s.user_id !== userId || s.revoked_at) return s;
+      changed.push(s.id);
+      return { ...s, revoked_at: at, revoked_reason: reason };
+    });
+    if (changed.length) this.persist(["mobile_sessions"]);
+    return changed;
+  }
+
+  /** Removes sessions that ended (revoked or past their absolute expiry) before the cutoff. */
+  public purgeMobileSessions(cutoff: string): number {
+    const before = this.data.mobile_sessions.length;
+    this.data.mobile_sessions = this.data.mobile_sessions.filter((s) => {
+      const ended = s.revoked_at ?? (s.absolute_expires_at < s.idle_expires_at ? s.absolute_expires_at : s.idle_expires_at);
+      return ended >= cutoff;
+    });
+    const removed = before - this.data.mobile_sessions.length;
+    if (removed) this.persist(["mobile_sessions"]);
+    return removed;
+  }
+
+  // ---- Push devices and deliveries (ADR-131)
+  public createPushDevice(device: PushDeviceRecord): PushDeviceRecord {
+    this.data.push_devices.push(device);
+    this.persist(["push_devices"]);
+    return device;
+  }
+
+  public updatePushDevice(tenantId: string, id: string, patch: Partial<PushDeviceRecord>): PushDeviceRecord | undefined {
+    const idx = this.data.push_devices.findIndex((d) => d.tenant_id === tenantId && d.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, user_id: _user, mobile_session_id: _session, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _user; void _session; void _created;
+    this.data.push_devices[idx] = { ...this.data.push_devices[idx], ...rest, updated_at: new Date().toISOString() };
+    this.persist(["push_devices"]);
+    return this.data.push_devices[idx];
+  }
+
+  /** Enabled registrations of a token (any workspace): a phone that signs in as someone else moves its token. */
+  public findEnabledPushDevicesByTokenHash(tokenHash: string): PushDeviceRecord[] {
+    return this.data.push_devices.filter((d) => d.enabled && d.token_hash === tokenHash);
+  }
+
+  public findPushDeviceForSession(tenantId: string, mobileSessionId: string): PushDeviceRecord | undefined {
+    return this.data.push_devices.find((d) => d.tenant_id === tenantId && d.mobile_session_id === mobileSessionId && d.enabled);
+  }
+
+  public getEnabledPushDevices(tenantId: string): PushDeviceRecord[] {
+    return this.data.push_devices.filter((d) => d.tenant_id === tenantId && d.enabled);
+  }
+
+  /** Turns off every registration of a mobile session. Returns the ones it changed. */
+  public disablePushDevicesForSession(mobileSessionId: string, reason: PushDeviceRecord["disabled_reason"]): PushDeviceRecord[] {
+    const changed: PushDeviceRecord[] = [];
+    const at = new Date().toISOString();
+    this.data.push_devices = this.data.push_devices.map((d) => {
+      if (d.mobile_session_id !== mobileSessionId || !d.enabled) return d;
+      const next = { ...d, enabled: false, disabled_reason: reason, updated_at: at };
+      changed.push(next);
+      return next;
+    });
+    if (changed.length) this.persist(["push_devices"]);
+    return changed;
+  }
+
+  public createPushDelivery(delivery: PushDeliveryRecord): PushDeliveryRecord {
+    this.data.push_deliveries.push(delivery);
+    this.persist(["push_deliveries"]);
+    return delivery;
+  }
+
+  public updatePushDelivery(tenantId: string, id: string, patch: Partial<PushDeliveryRecord>): PushDeliveryRecord | undefined {
+    const idx = this.data.push_deliveries.findIndex((d) => d.tenant_id === tenantId && d.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, alert_id: _alert, user_id: _user, device_id: _device, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _alert; void _user; void _device; void _created;
+    this.data.push_deliveries[idx] = { ...this.data.push_deliveries[idx], ...rest };
+    this.persist(["push_deliveries"]);
+    return this.data.push_deliveries[idx];
+  }
+
+  public getPushDeliveriesForAlert(tenantId: string, alertId: string): PushDeliveryRecord[] {
+    return this.data.push_deliveries.filter((d) => d.tenant_id === tenantId && d.alert_id === alertId);
+  }
+
+  /** Accepted by the push service, no receipt yet, sent between the two times (all workspaces; the receipts job). */
+  public getPushDeliveriesAwaitingReceipt(sentAfter: string, sentBefore: string, limit = 1000): PushDeliveryRecord[] {
+    return this.data.push_deliveries
+      .filter((d) => d.status === "SENT" && d.ticket_id && !d.receipt && (d.sent_at ?? "") >= sentAfter && (d.sent_at ?? "") <= sentBefore)
+      .slice(0, limit);
+  }
+
+  /** Deliveries created before the cutoff, a stuck SENDING one included (it is never sent again anyway). */
+  public purgePushDeliveries(cutoff: string): number {
+    const before = this.data.push_deliveries.length;
+    this.data.push_deliveries = this.data.push_deliveries.filter((d) => d.created_at >= cutoff);
+    const removed = before - this.data.push_deliveries.length;
+    if (removed) this.persist(["push_deliveries"]);
+    return removed;
+  }
+
+  /** Turned-off registrations (encrypted token and user id) last changed before the cutoff. */
+  public purgePushDevices(cutoff: string): number {
+    const before = this.data.push_devices.length;
+    this.data.push_devices = this.data.push_devices.filter((d) => d.enabled || d.updated_at >= cutoff);
+    const removed = before - this.data.push_devices.length;
+    if (removed) this.persist(["push_devices"]);
+    return removed;
+  }
+
+  // ---- Scheduled reports (ADR-134)
+  public createReportSchedule(schedule: ReportScheduleRecord): ReportScheduleRecord {
+    this.data.report_schedules.push(schedule);
+    this.persist(["report_schedules"]);
+    return schedule;
+  }
+
+  public findReportSchedule(tenantId: string, id: string): ReportScheduleRecord | undefined {
+    return this.data.report_schedules.find((s) => s.tenant_id === tenantId && s.id === id);
+  }
+
+  public getReportSchedulesForUser(tenantId: string, userId: string): ReportScheduleRecord[] {
+    return this.data.report_schedules.filter((s) => s.tenant_id === tenantId && s.user_id === userId);
+  }
+
+  /** Enabled schedules due at or before `nowIso`, all workspaces (the scheduled-reports job). */
+  public getDueReportSchedules(nowIso: string, limit = 200): ReportScheduleRecord[] {
+    return this.data.report_schedules
+      .filter((s) => s.enabled && s.next_run_at <= nowIso)
+      .sort((a, b) => a.next_run_at.localeCompare(b.next_run_at))
+      .slice(0, limit);
+  }
+
+  public updateReportSchedule(tenantId: string, id: string, patch: Partial<ReportScheduleRecord>): ReportScheduleRecord | undefined {
+    const idx = this.data.report_schedules.findIndex((s) => s.tenant_id === tenantId && s.id === id);
+    if (idx === -1) return undefined;
+    const { id: _id, tenant_id: _tenant, user_id: _user, created_at: _created, ...rest } = patch;
+    void _id; void _tenant; void _user; void _created;
+    this.data.report_schedules[idx] = { ...this.data.report_schedules[idx], ...rest, updated_at: new Date().toISOString() };
+    this.persist(["report_schedules"]);
+    return this.data.report_schedules[idx];
+  }
+
+  public deleteReportSchedule(tenantId: string, id: string): boolean {
+    const before = this.data.report_schedules.length;
+    this.data.report_schedules = this.data.report_schedules.filter((s) => !(s.tenant_id === tenantId && s.id === id));
+    const removed = before !== this.data.report_schedules.length;
+    if (removed) this.persist(["report_schedules"]);
+    return removed;
+  }
+
+  /** Stores a report unless one exists for the same schedule and slot; returns the stored one either way. */
+  public insertGeneratedReportOnce(report: GeneratedReportRecord): { report: GeneratedReportRecord; created: boolean } {
+    const existing = this.data.generated_reports.find((r) => r.tenant_id === report.tenant_id && r.schedule_id === report.schedule_id && r.slot === report.slot);
+    if (existing) return { report: existing, created: false };
+    this.data.generated_reports.push(report);
+    this.persist(["generated_reports"]);
+    return { report, created: true };
+  }
+
+  public findGeneratedReport(tenantId: string, id: string): GeneratedReportRecord | undefined {
+    return this.data.generated_reports.find((r) => r.tenant_id === tenantId && r.id === id);
+  }
+
+  /** One person's reports, newest first (then by id), only the given types, after the `after` position. */
+  public getGeneratedReportsPage(
+    tenantId: string,
+    userId: string,
+    types: readonly string[],
+    options: { after?: { created_at: string; id: string }; limit: number }
+  ): GeneratedReportRecord[] {
+    const wanted = new Set(types);
+    const after = options.after;
+    return this.data.generated_reports
+      .filter((r) => r.tenant_id === tenantId && r.user_id === userId && wanted.has(r.report_type) && (!after || r.created_at < after.created_at || (r.created_at === after.created_at && r.id < after.id)))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+      .slice(0, options.limit);
+  }
+
+  public purgeGeneratedReports(cutoff: string): number {
+    const before = this.data.generated_reports.length;
+    this.data.generated_reports = this.data.generated_reports.filter((r) => r.created_at >= cutoff);
+    const removed = before - this.data.generated_reports.length;
+    if (removed) this.persist(["generated_reports"]);
     return removed;
   }
 
@@ -9911,6 +10190,12 @@ export class CommerceDatabase {
       notification_settings: [],
       owner_assistant_turns: [],
       owner_alerts: [],
+      mobile_sessions: [],
+      push_devices: [],
+      push_deliveries: [],
+      alert_read_markers: [],
+      report_schedules: [],
+      generated_reports: [],
       csp_reports: [],
       agent_tool_calls: [],
       agent_prompts: [],

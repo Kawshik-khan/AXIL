@@ -53,6 +53,11 @@ export interface OwnerAlertRecord {
   attempts: number;
   claimed_at?: string;
   reason?: string;
+  /** What each channel did (ADR-131): Telegram's result, and push counts across the phones it went to. */
+  channels?: {
+    telegram?: { status: "SENT" | "NOT_SENT" | "FAILED"; reason?: string };
+    push?: { sent: number; not_sent: number; failed: number; reason?: string };
+  };
   created_at: string;
   sent_at?: string;
 }

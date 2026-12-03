@@ -24,6 +24,10 @@ import { localHour } from "@/lib/local-time";
 import { inventoryRepository } from "@/domains/inventory/inventory.repository";
 import { loadOrderRows } from "@/infrastructure/db/tenant-rows";
 import { NotificationService } from "@/domains/notifications/notification.service";
+import { PushService } from "@/domains/notifications/push.service";
+import { ReportScheduleService } from "@/domains/reports/report-schedule.service";
+import { OwnerAlertService } from "@/domains/notifications/owner-alerts.service";
+import type { NotificationAlertKey } from "@/types/notifications";
 import { runConnectionHealth } from "@/domains/connectors/connection-lifecycle";
 import { findSilentDrops } from "@/domains/ai/customer-agent/silent-drops";
 import { reconcileTelegramWebhooks } from "@/domains/connectors/telegram-webhook-reconciler";
@@ -52,6 +56,33 @@ export function dueTenants(): TenantRecord[] {
   return db.getTenants().filter((t) => t.status === "ACTIVE" && !PlatformSafetyService.isExecutionBlocked("TENANT", t.id));
 }
 
+/**
+ * Puts a scheduled alert in the owner-alert outbox (ADR-132): the background worker delivers it (Telegram, push) and the
+ * app lists it. "QUEUED" is not "sent"; the alert record says what each channel did. One alert per key and period
+ * ("DUPLICATE" for a second one); "FAILED" when it couldn't be stored.
+ */
+async function queueAlert(tenantId: string, key: NotificationAlertKey, text: string, period: string): Promise<"QUEUED" | "DUPLICATE" | "NOT_WANTED" | "FAILED"> {
+  const outcome = await db.unit(async () => OwnerAlertService.queue(tenantId, key, text, period), () => true).catch(() => ({ status: "FAILED" as const }));
+  return outcome.status;
+}
+
+/**
+ * The failed-deliveries alert: counts per courier only. The alert is also listed in the app and pushed to lock
+ * screens, so it carries no tracking numbers (ADR-132).
+ */
+export function failedDeliveriesText(shopName: string, shipments: Array<{ courier_provider: string; status: string }>): string {
+  const byCourier = new Map<string, { failed: number; returned: number }>();
+  for (const s of shipments) {
+    const c = byCourier.get(s.courier_provider) ?? { failed: 0, returned: 0 };
+    if (s.status === "RETURNED") c.returned++;
+    else c.failed++;
+    byCourier.set(s.courier_provider, c);
+  }
+  const lines = [...byCourier.entries()].map(([courier, c]) => `• ${courier}: ${[c.failed ? `${c.failed} failed` : "", c.returned ? `${c.returned} returned` : ""].filter(Boolean).join(", ")}`);
+  const n = shipments.length;
+  return `🚚 ${shopName}: ${n} deliver${n === 1 ? "y" : "ies"} failed or came back in the last day\n${lines.join("\n")}\n\nSee Shipments, and call these customers before re-sending.`;
+}
+
 export const JOBS: Record<string, JobDefinition> = {
   /** Shipments in the courier's hands with no update for 6 hours, listed for a status check. */
   "courier-poll": {
@@ -75,7 +106,7 @@ export const JOBS: Record<string, JobDefinition> = {
   "daily-report": {
     cadenceMs: HOUR,
     async run(now) {
-      const candidates = dueTenants().filter((t) => localHour(t, now) === 21 && NotificationService.wants(t.id, "daily_summary"));
+      const candidates = dueTenants().filter((t) => localHour(t, now) === 21 && OwnerAlertService.wants(t.id, "daily_summary"));
       const results = await Promise.all(
         candidates.map(async (t) => {
           const today = localDate(t, now);
@@ -88,8 +119,8 @@ export const JOBS: Record<string, JobDefinition> = {
           const revenue = live.reduce((n, o) => n + o.grand_total, 0);
           const pendingCount = (await orderRepository.countByTenant(t.id, "PENDING")) || 0;
           const text = `📊 ${t.name}: ${today}\nOrders: ${orders.length} (${orders.length - live.length} cancelled)\nRevenue: ৳${revenue.toLocaleString("en-BD")}\nPending orders: ${pendingCount}\nLow-stock items: ${low}`;
-          const delivery = await NotificationService.deliver(t.id, "daily_summary", text);
-          return { tenant_id: t.id, date: today, orders: orders.length, revenue_bdt: revenue, pending_orders: pendingCount, low_stock_items: low, delivery: delivery.status };
+          const alert = await queueAlert(t.id, "daily_summary", text, today);
+          return { tenant_id: t.id, date: today, orders: orders.length, revenue_bdt: revenue, pending_orders: pendingCount, low_stock_items: low, alert };
         })
       );
       return { tenants: results };
@@ -100,7 +131,7 @@ export const JOBS: Record<string, JobDefinition> = {
   "low-stock": {
     cadenceMs: HOUR,
     async run(now) {
-      const due = dueTenants().filter((t) => localHour(t, now) === 8 && NotificationService.wants(t.id, "low_stock"));
+      const due = dueTenants().filter((t) => localHour(t, now) === 8 && OwnerAlertService.wants(t.id, "low_stock"));
       const tenants = [];
       for (const t of due) {
         const low = (await inventoryRepository.getStockLevels(t.id)) // zero-hydration: each shop's stock and catalog
@@ -118,8 +149,8 @@ export const JOBS: Record<string, JobDefinition> = {
         const lines = proposals.slice(0, 15).map((p) => `• ${p.name} (${p.sku}): ${p.available} left, reorder ~${p.suggested_quantity}`);
         const more = proposals.length > 15 ? `\n…and ${proposals.length - 15} more in Inventory.` : "";
         const text = `⚠️ ${t.name}: ${proposals.length} item${proposals.length === 1 ? " is" : "s are"} low on stock\n${lines.join("\n")}${more}\n\nSuggestions only: nothing has been ordered.`;
-        const delivery = await NotificationService.deliver(t.id, "low_stock", text);
-        tenants.push({ tenant_id: t.id, proposals, delivery: delivery.status });
+        const alert = await queueAlert(t.id, "low_stock", text, localDate(t, now));
+        tenants.push({ tenant_id: t.id, proposals, alert });
       }
       return { tenants, note: "Proposals only. A person creates any purchase order." };
     },
@@ -131,17 +162,15 @@ export const JOBS: Record<string, JobDefinition> = {
     async run(now) {
       const since = new Date(now - DAY).toISOString();
       const tenants = [];
-      for (const t of dueTenants().filter((x) => NotificationService.wants(x.id, "failed_deliveries"))) {
+      for (const t of dueTenants().filter((x) => OwnerAlertService.wants(x.id, "failed_deliveries"))) {
         const shipments = db
           .getShipments(t.id)
           .filter((s) => (s.status === "FAILED" || s.status === "RETURNED") && s.updated_at >= since)
           .map((s) => ({ shipment_id: s.id, order_id: s.order_id, status: s.status, courier_provider: s.courier_provider, tracking_number: s.tracking_number }));
         if (!shipments.length) continue;
-        const lines = shipments.slice(0, 15).map((s) => `• ${s.status === "RETURNED" ? "Returned" : "Failed"}: ${s.courier_provider} ${s.tracking_number ?? ""}`.trimEnd());
-        const more = shipments.length > 15 ? `\n…and ${shipments.length - 15} more in Shipments.` : "";
-        const text = `🚚 ${t.name}: ${shipments.length} deliver${shipments.length === 1 ? "y" : "ies"} failed or came back in the last day\n${lines.join("\n")}${more}\n\nCall these customers before re-sending.`;
-        const delivery = await NotificationService.deliver(t.id, "failed_deliveries", text);
-        tenants.push({ tenant_id: t.id, shipments, delivery: delivery.status });
+        const text = failedDeliveriesText(t.name, shipments);
+        const alert = await queueAlert(t.id, "failed_deliveries", text, localDate(t, now));
+        tenants.push({ tenant_id: t.id, shipments, alert });
       }
       return { tenants };
     },
@@ -152,7 +181,7 @@ export const JOBS: Record<string, JobDefinition> = {
     cadenceMs: 7 * DAY,
     async run(now) {
       const since = new Date(now - 7 * DAY).toISOString();
-      const due = dueTenants().filter((t) => NotificationService.wants(t.id, "cod_weekly"));
+      const due = dueTenants().filter((t) => OwnerAlertService.wants(t.id, "cod_weekly"));
       for (const t of due) {
         // Zero-hydration: the delivered orders checked below
         const delivered = db.getShipments(t.id).filter((x) => x.status === "DELIVERED" && (x.delivered_at ?? x.updated_at) >= since);
@@ -176,7 +205,7 @@ export const JOBS: Record<string, JobDefinition> = {
       for (const t of tenants) {
         const lines = t.couriers.map((c) => `• ${c.courier}: ${c.orders} order${c.orders === 1 ? "" : "s"}, ৳${c.amount_bdt.toLocaleString("en-BD")} to collect`);
         const text = `💵 ${t.name}: cash on delivery, last 7 days\n${lines.join("\n")}\n\nCheck these against each courier's payout.`;
-        (t as typeof t & { delivery?: string }).delivery = (await NotificationService.deliver(t.tenant_id, "cod_weekly", text)).status;
+        (t as typeof t & { alert?: string }).alert = await queueAlert(t.tenant_id, "cod_weekly", text, bucketOf("cod-reconciliation", now));
       }
       return { tenants };
     },
@@ -256,6 +285,22 @@ export const JOBS: Record<string, JobDefinition> = {
     cadenceMs: HOUR,
     async run(now) {
       return { ...(await runWebhookCanary(now)) };
+    },
+  },
+
+  /** Hourly: builds the reports people scheduled for this hour in their shop's timezone (ADR-134). */
+  "scheduled-reports": {
+    cadenceMs: HOUR,
+    async run(now) {
+      return { ...(await ReportScheduleService.runDue(now)) };
+    },
+  },
+
+  /** Expo push receipts for alerts sent 15 minutes to a day ago; turns off phones Expo no longer knows (ADR-131). */
+  "push-receipts": {
+    cadenceMs: 30 * MINUTE,
+    async run(now) {
+      return await PushService.checkReceipts(now);
     },
   },
 

@@ -9,22 +9,12 @@ import { ConversationThread } from "@/components/social/ConversationThread";
 import { CustomerContextPanel } from "@/components/social/CustomerContextPanel";
 import { draftOrderOf } from "@/components/social/HandoffContextCard";
 import { QueueTiles } from "@/components/social/QueueTiles";
-import { SocialDashboard } from "@/components/social/SocialDashboard";
-import { WebsiteChatWidget } from "@/components/social/WebsiteChatWidget";
 import { ProductSearchModal } from "@/components/social/ProductSearchModal";
 import { SocialOrderModal } from "@/components/social/SocialOrderModal";
 import { useInbox } from "@/components/social/useInbox";
 import { EmptyState, PermissionDenied } from "@/components/ui/States/States";
 import type { InboxConversation, InboxOrderDraft } from "@/domains/social/conversations/inbox-queue";
 import styles from "@/components/social/Inbox.module.css";
-
-type View = "conversations" | "performance" | "test";
-
-const VIEWS: ReadonlyArray<{ value: View; label: string }> = [
-  { value: "conversations", label: "Conversations" },
-  { value: "performance", label: "Performance" },
-  { value: "test", label: "Test chat" },
-];
 
 const PHONE = "(max-width: 768px)";
 /** Above this width the customer rail has its own column and is open until closed. */
@@ -33,7 +23,6 @@ const WIDE = "(min-width: 1241px)";
 export default function ConversationsPage() {
   const router = useRouter();
   const inbox = useInbox();
-  const [view, setView] = useState<View>("conversations");
   /** On a phone the list and the chat are separate screens; wider screens show both. */
   const [chatOpen, setChatOpen] = useState(false);
   const [rail, setRail] = useState<"auto" | "open" | "closed">("auto");
@@ -64,13 +53,13 @@ export default function ConversationsPage() {
   const { active, markRead } = inbox;
   const activeId = active?.id;
   const unread = active?.unread_count ?? 0;
-  const isOnScreen = view === "conversations" && (isPhone ? chatOpen : true);
+  const isOnScreen = isPhone ? chatOpen : true;
   useEffect(() => {
     if (activeId && unread > 0 && isOnScreen) void markRead(activeId);
   }, [activeId, unread, isOnScreen, markRead]);
 
   // The page under a full-screen chat doesn't scroll
-  const isFullScreen = isPhone && chatOpen && view === "conversations" && Boolean(active);
+  const isFullScreen = isPhone && chatOpen && Boolean(active);
   useEffect(() => {
     if (!isFullScreen) return;
     const { overflow } = document.body.style;
@@ -97,31 +86,25 @@ export default function ConversationsPage() {
   const hasNoChats = Boolean(queues && queues.NEEDS_PERSON + queues.AGENT + queues.TEAM + queues.DONE === 0);
 
   return (
-    <div className={`${styles.inbox} ${view === "conversations" ? "" : styles.inboxPage}`}>
+    <div className={styles.inbox}>
       <div className={styles.head}>
         <div className={styles.titleBox}>
           <h1 className={styles.title}>Inbox</h1>
           <div className={styles.views} role="group" aria-label="Inbox views">
-            {VIEWS.map((v) => (
-              <button key={v.value} type="button" aria-pressed={view === v.value} onClick={() => setView(v.value)}>
-                {v.label}
-              </button>
-            ))}
+            <button type="button" aria-pressed="true">
+              Conversations
+            </button>
           </div>
         </div>
-        {view === "conversations" && <QueueTiles meta={inbox.meta} selected={inbox.queue} now={inbox.now} onSelect={inbox.setQueue} />}
+        <QueueTiles meta={inbox.meta} selected={inbox.queue} now={inbox.now} onSelect={inbox.setQueue} />
       </div>
 
-      {view === "performance" && <SocialDashboard />}
-      {view === "test" && <WebsiteChatWidget onNewMessageSent={inbox.refresh} />}
-
-      {view === "conversations" &&
-        (hasNoChats ? (
+      {hasNoChats ? (
           <div className={`${styles.card} ${styles.fill}`}>
             <EmptyState
               inline
               title="No conversations yet"
-              description="Connect a channel and customer chats arrive here, or send yourself a message with Test chat."
+              description="Connect a channel and customer chats arrive here."
               actionText="Connect a channel"
               onAction={() => router.push("/connector")}
               icon={<MessageSquare size={28} />}
@@ -152,7 +135,7 @@ export default function ConversationsPage() {
               />
             )}
           </div>
-        ))}
+        )}
 
       <ProductSearchModal
         isOpen={isProductModalOpen}

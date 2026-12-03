@@ -11,6 +11,10 @@ async function handlePOST(request: Request) {
   try {
     const context = await extractRequestContext(request);
     db.bumpSessionVersion(context.user.id);
+    // The version bump already stops every phone; marking them shows the reason in the list of signed-in phones
+    for (const s of db.revokeMobileSessionsForUser(context.user.id, "SIGNED_OUT_EVERYWHERE")) {
+      db.disablePushDevicesForSession(s, "SIGNED_OUT");
+    }
     AuditService.log({
       tenantId: context.tenant.id,
       actorUserId: context.user.id,

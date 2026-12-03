@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { parseOrThrow, readJson } from "@/lib/validation";
 import { extractRequestContext, apiSuccess, apiError } from "@/lib/api-response";
 import { TenantService } from "@/domains/tenants/service";
@@ -12,7 +13,7 @@ const SettingsPatch = z
   .object({
     name: z.string().trim().min(1).max(120),
     currency: z.string().regex(/^[A-Z]{3}$/),
-    timezone: z.string().min(1).max(64),
+    timezone: z.string().min(1).max(64).refine(isValidTimeZone, { message: "timezone must be an IANA time zone such as Asia/Dhaka." }),
     language: z.string().min(2).max(10),
     settings: z
       .object({

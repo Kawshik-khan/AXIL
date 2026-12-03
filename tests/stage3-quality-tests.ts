@@ -522,7 +522,11 @@ async function main() {
     const ids = (first.tenants as R[]).map((t) => t.tenant_id);
     assert.ok(ids.includes(tenantId) && !ids.includes(other.tenant.id), "only opted-in shops");
     const mine = (first.tenants as R[]).find((t) => t.tenant_id === tenantId)!;
-    assert.strictEqual(mine.delivery, "NOT_SENT", "no alerts bot in this suite: reported as not sent, never as sent");
+    assert.strictEqual(mine.alert, "QUEUED", "queued for the worker, never reported as sent");
+    const { OwnerAlertService } = await import("@/domains/notifications/owner-alerts.service");
+    await OwnerAlertService.dispatchOnce();
+    const stored = db.getOwnerAlerts(tenantId, 20).find((a) => a.alert_key === "daily_summary");
+    assert.strictEqual(stored?.status, "NOT_SENT", "no alerts bot in this suite: recorded as not sent, never as sent");
     assert.ok(!JSON.stringify(first).includes("-100123"), "the stored result has no chat id");
     const again = (await JobsService.run("daily-report", "daily-report:b", at + 60_000)) as R;
     assert.strictEqual(again.replayed, true);

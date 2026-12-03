@@ -34,6 +34,8 @@ export interface RequestContext {
   stepUpAction?: string;
   /** That token's id; `requireStepUp` uses it up, so one code confirms one action. */
   stepUpJti?: string;
+  /** Set when the caller is the mobile app: the mobile session its access token belongs to (ADR-130). */
+  mobileSessionId?: string;
   /** Set when a platform operator is serving this request through a support session (FX-34); `user` is the operator. */
   impersonation?: {
     session_id: string;

@@ -82,7 +82,10 @@ export function useInbox() {
 
   const loadList = useCallback(async () => {
     const run = ++listRun.current;
-    const params = new URLSearchParams({ queue: queue ?? "OPEN", limit: String(limit) });
+    // A search with no queue picked looks through resolved chats too: a chat that was resolved must still be findable
+    const params = new URLSearchParams({ limit: String(limit) });
+    const listed = queue ?? (search ? null : "OPEN");
+    if (listed) params.set("queue", listed);
     if (channel) params.set("channel_type", channel);
     if (search) params.set("search", search);
     const result = await fetchList(params);
@@ -254,7 +257,12 @@ export function useInbox() {
     showNotice: setNotice,
     markRead, send, takeOver, assign, saveLead,
     giveToAgent: () => act("control", "", { automation_paused: false, status: "OPEN" }, "PATCH"),
-    resolve: () => act("resolve", "/resolve", undefined),
+    resolve: async () => {
+      const id = activeIdRef.current;
+      const done = await act("resolve", "/resolve", undefined);
+      if (done && activeIdRef.current === id) setNotice("Resolved. The chat is under Resolved, and a search finds it; Reopen brings it back.");
+      return done;
+    },
     reopen: () => act("resolve", "/reopen", undefined),
     setStatus: (status: ConversationStatus) => act("status", "", { status }, "PATCH"),
     addTag: (tag: string) => act("tag", "/tags", { tag }),

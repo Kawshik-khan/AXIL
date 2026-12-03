@@ -26,6 +26,9 @@ export const TOKEN_AUDIENCE = {
   workspaceMfaPending: "commerceos:workspace-mfa-pending",
   /** The `state` of a provider sign-in round trip (10 minutes), bound to one workspace, user, browser and provider (ADR-119). */
   connectionOAuth: "commerceos:connection-oauth",
+  /** Mobile app access token (15 minutes, ADR-130). Accepted only from an Authorization header, never from a cookie,
+   *  and only while its mobile session (`sid`) is live. */
+  mobile: "commerceos:mobile",
 } as const;
 
 /** Stored for accounts that must not be able to log in until a real password is set. Never matches bcrypt. */
@@ -160,6 +163,44 @@ export async function verifySessionToken(token: string): Promise<SessionPayload 
       email: claims.email as string,
       name: claims.name as string,
       sv: typeof claims.sv === "number" ? claims.sv : 1,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Lifetime of a mobile access token. Short, because it isn't checked against a password change until it expires. */
+export const MOBILE_ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
+
+export interface MobileAccessPayload extends SessionPayload {
+  /** The mobile session this token belongs to; revoking the session stops the token at once. */
+  sid: string;
+}
+
+export async function signMobileAccessToken(claims: MobileAccessPayload): Promise<string> {
+  return new SignJWT({ ...claims })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer(TOKEN_ISSUER)
+    .setAudience(TOKEN_AUDIENCE.mobile)
+    .setIssuedAt()
+    .setExpirationTime(`${MOBILE_ACCESS_TOKEN_TTL_SECONDS}s`)
+    .sign(jwtKey());
+}
+
+export async function verifyMobileAccessToken(token: string): Promise<MobileAccessPayload | null> {
+  try {
+    const claims = await verifyToken(token, TOKEN_AUDIENCE.mobile);
+    if (typeof claims.userId !== "string" || typeof claims.tenantId !== "string" || typeof claims.sid !== "string") {
+      return null;
+    }
+    return {
+      userId: claims.userId,
+      tenantId: claims.tenantId,
+      role: claims.role as string,
+      email: claims.email as string,
+      name: claims.name as string,
+      sv: typeof claims.sv === "number" ? claims.sv : 1,
+      sid: claims.sid,
     };
   } catch {
     return null;

@@ -85,6 +85,32 @@ function salesFigures(orders: Order[]) {
   };
 }
 
+/**
+ * Items at or below their reorder point or sold out, with 30-day sales and days of stock left at that rate, soonest
+ * to run out first. Shared by the assistant's get_low_stock and the mobile low-stock list (ADR-135).
+ */
+export async function lowStockRows(tenantId: string) {
+  const [levels, velocity] = await Promise.all([inventoryRepository.getStockLevels(tenantId), orderRepository.getVariantSalesVelocity(tenantId, 30)]);
+  const low = levels.filter((i) => i.quantity_available <= 0 || (i.reorder_point > 0 && i.quantity_available <= i.reorder_point));
+  return low
+    .map((i) => {
+      const sold30 = velocity[i.product_variant_id] ?? 0;
+      const perDay = sold30 / 30;
+      return {
+        variant_id: i.product_variant_id,
+        product: i.variant_title && i.variant_title !== "Default" ? `${i.product_name} (${i.variant_title})` : i.product_name,
+        sku: i.sku,
+        available: i.quantity_available,
+        reorder_point: i.reorder_point,
+        sold_last_30_days: sold30,
+        average_daily_sales: round(perDay, 2),
+        days_of_stock_left: perDay > 0 ? round(Math.max(0, i.quantity_available) / perDay, 1) : null,
+        sold_out: i.quantity_available <= 0,
+      };
+    })
+    .sort((a, b) => (a.days_of_stock_left ?? Number.POSITIVE_INFINITY) - (b.days_of_stock_left ?? Number.POSITIVE_INFINITY) || a.available - b.available);
+}
+
 export const OWNER_TOOLS: Record<string, OwnerTool> = {
   get_sales_summary: {
     permission: PERMISSIONS.ANALYTICS_READ,
@@ -149,25 +175,9 @@ export const OWNER_TOOLS: Record<string, OwnerTool> = {
       parameters: { type: "object", properties: { limit: limitProp } },
     },
     async run(pr, input) {
-      const [levels, velocity] = await Promise.all([inventoryRepository.getStockLevels(pr.tenantId), orderRepository.getVariantSalesVelocity(pr.tenantId, 30)]);
-      const low = levels.filter((i) => i.quantity_available <= 0 || (i.reorder_point > 0 && i.quantity_available <= i.reorder_point));
-      const rows = low
-        .map((i) => {
-          const sold30 = velocity[i.product_variant_id] ?? 0;
-          const perDay = sold30 / 30;
-          return {
-            product: i.variant_title && i.variant_title !== "Default" ? `${i.product_name} (${i.variant_title})` : i.product_name,
-            sku: i.sku,
-            available: i.quantity_available,
-            reorder_point: i.reorder_point,
-            sold_last_30_days: sold30,
-            average_daily_sales: round(perDay, 2),
-            days_of_stock_left: perDay > 0 ? round(Math.max(0, i.quantity_available) / perDay, 1) : null,
-            sold_out: i.quantity_available <= 0,
-          };
-        })
-        .sort((a, b) => (a.days_of_stock_left ?? Number.POSITIVE_INFINITY) - (b.days_of_stock_left ?? Number.POSITIVE_INFINITY) || a.available - b.available);
-      return { low_stock_items: low.length, sold_out_items: rows.filter((r) => r.sold_out).length, limit: input.limit as number, sales_window_days: 30, items: rows.slice(0, input.limit as number) };
+      // The model gets no internal ids
+      const rows = (await lowStockRows(pr.tenantId)).map(({ variant_id: _id, ...r }) => (void _id, r));
+      return { low_stock_items: rows.length, sold_out_items: rows.filter((r) => r.sold_out).length, limit: input.limit as number, sales_window_days: 30, items: rows.slice(0, input.limit as number) };
     },
   },
 
@@ -219,7 +229,12 @@ export const OWNER_TOOLS: Record<string, OwnerTool> = {
       for (const r of returns) {
         byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
         // Customer-written: phone or order-like digit runs are masked (the answer may go to a group chat)
-        const reason = (r.reason || "not given").trim().toLowerCase().replace(/[+\d][\d\s-]{5,}\d/g, "[number]").slice(0, 80);
+        const reason = (r.reason || "not given")
+          .trim()
+          .toLowerCase()
+          .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
+          .replace(/[+\d][\d\s-]{5,}\d/g, "[number]")
+          .slice(0, 80);
         reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
       }
       const top = [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([reason, count]) => ({ reason, count }));

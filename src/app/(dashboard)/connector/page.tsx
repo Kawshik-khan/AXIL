@@ -3,11 +3,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
-  PlugZap,
-  Sparkles,
-  Share2,
-  Truck,
-  Database,
   Search,
   CheckCircle2,
   AlertCircle,
@@ -21,7 +16,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import {
-  ConnectorCategory,
   ConnectorProviderDefinition,
   ConnectorConfigRecord,
   TestConnectionResult,
@@ -34,6 +28,8 @@ import { ConnectorCard, connectorCardStyles as cardStyles, type CardAction, type
 import type { ConnectionView, ProviderSummary } from "@/domains/connectors/connections.service";
 import type { ConnectorGoal } from "@/types/connector";
 import styles from "./connector.module.css";
+import ui from "./overview.module.css";
+import { AttentionPanel, GoalTiles, SetupSteps, type AttentionItem, type GoalStat, type StoreGoal } from "./ConnectorsOverview";
 
 /** The merchant view groups connectors by what they're for (ADR-119 P6). */
 const GOAL_LABEL: Record<ConnectorGoal, string> = {
@@ -46,7 +42,21 @@ const GOAL_LABEL: Record<ConnectorGoal, string> = {
 };
 const STORE_GOALS: ConnectorGoal[] = ["SELL_CHAT", "DELIVER", "GET_PAID", "ADS"];
 /** The order groups appear in on the store view: where you sell, how you get paid, how parcels go out, then ads. */
-const GROUP_ORDER: ConnectorGoal[] = ["SELL_CHAT", "GET_PAID", "DELIVER", "ADS"];
+const GROUP_ORDER: StoreGoal[] = ["SELL_CHAT", "GET_PAID", "DELIVER", "ADS"];
+/** Old `?category=` links (command palette, Engagement) map onto a goal; infrastructure categories show everything. */
+const CATEGORY_GOAL: Record<string, StoreGoal> = {
+  SOCIAL_ADS: "SELL_CHAT",
+  PAYMENTS: "GET_PAID",
+  LOGISTICS: "DELIVER",
+  GOOGLE_ADS: "ADS",
+};
+type StatusFilter = "ALL" | "CONNECTED" | "AVAILABLE" | "SOON";
+const STATUS_TABS: Array<{ id: StatusFilter; label: string }> = [
+  { id: "ALL", label: "All" },
+  { id: "CONNECTED", label: "Connected" },
+  { id: "AVAILABLE", label: "Not connected" },
+  { id: "SOON", label: "Coming soon" },
+];
 
 function relativeTime(iso: string): string {
   const minutes = Math.round((Date.now() - Date.parse(iso)) / 60_000);
@@ -100,8 +110,9 @@ export default function ConnectorPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Active filter & search
-  const [activeCategory, setActiveCategory] = useState<ConnectorCategory | "ALL" | "GOOGLE_ADS">("ALL");
+  // Filters: goal (from the tiles), status (tabs) and search
+  const [goalFilter, setGoalFilter] = useState<StoreGoal | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
   const router = useRouter();
@@ -212,22 +223,7 @@ export default function ConnectorPage() {
       const params = new URLSearchParams(window.location.search);
       const cat = params.get("category");
       const prov = params.get("provider");
-      if (
-        cat &&
-        [
-          "ALL",
-          "AI_LLM",
-          "VECTOR_DB",
-          "REDIS_CACHE",
-          "SOCIAL_ADS",
-          "LOGISTICS",
-          "DATABASE",
-          "ENTERPRISE",
-          "PAYMENTS",
-        ].includes(cat)
-      ) {
-        setActiveCategory(cat as any);
-      }
+      if (cat && CATEGORY_GOAL[cat]) setGoalFilter(CATEGORY_GOAL[cat]);
       if (prov && providers.length > 0) {
         const found = providers.find((p) => p.id === prov);
         if (found) {
@@ -243,12 +239,8 @@ export default function ConnectorPage() {
       // The page shows what a shop connects; infrastructure (LLMs, vector DBs, ERPs) isn't listed here
       if (!STORE_GOALS.includes(p.goal)) return false;
 
-      // Tabs filter by goal: SOCIAL_ADS = Sell & chat, LOGISTICS = Deliver, GOOGLE_ADS = Ads & growth
-      let matchCategory = true;
-      if (activeCategory === "SOCIAL_ADS") matchCategory = p.goal === "SELL_CHAT";
-      else if (activeCategory === "LOGISTICS") matchCategory = p.goal === "DELIVER";
-      else if (activeCategory === "GOOGLE_ADS") matchCategory = p.goal === "ADS";
-      else if (activeCategory === "PAYMENTS") matchCategory = p.goal === "GET_PAID";
+      // The goal tiles filter by goal; the status tabs are applied below, once each card's status is known
+      const matchCategory = goalFilter === null || p.goal === goalFilter;
 
       const matchQuery =
         searchQuery.trim() === "" ||
@@ -258,7 +250,7 @@ export default function ConnectorPage() {
         (p.suggested_models && p.suggested_models.some((m) => m.toLowerCase().includes(searchQuery.toLowerCase())));
       return matchCategory && matchQuery;
     });
-  }, [providers, activeCategory, searchQuery]);
+  }, [providers, goalFilter, searchQuery]);
 
   // Map of active configs by provider ID
   const configMap = useMemo(() => {
@@ -521,21 +513,69 @@ export default function ConnectorPage() {
     return { label: "Not connected", tone: "none" };
   };
 
-  /** One grid: connected first, then ready to connect, then coming soon; same-goal cards stay together. */
+  /** Within a goal: connected first, then ready to connect, then coming soon. */
   const cardRank = (p: ConnectorProviderDefinition) => {
     if (p.status === "COMING_SOON") return 2;
     return cardStatus(p).tone === "none" ? 1 : 0;
   };
-  const orderedProviders = [...filteredProviders].sort(
-    (a, b) => cardRank(a) - cardRank(b) || GROUP_ORDER.indexOf(a.goal) - GROUP_ORDER.indexOf(b.goal)
-  );
 
-  /** The summary strip counts every store connector, whatever tab or search is active. */
+  /** The tiles, tabs and panels count every store connector, whatever filter or search is active. */
   const storeProviders = providers.filter((p) => STORE_GOALS.includes(p.goal));
   const isLinked = (p: ConnectorProviderDefinition) => p.status !== "COMING_SOON" && cardStatus(p).tone !== "none";
   const linkedTotal = storeProviders.filter(isLinked).length;
   const needsAttention = storeProviders.filter((p) => cardStatus(p).tone === "warn").length;
-  const linkedPct = storeProviders.length > 0 ? Math.round((linkedTotal / storeProviders.length) * 100) : 0;
+
+  const matchesStatus = (p: ConnectorProviderDefinition, filter: StatusFilter) => {
+    if (filter === "CONNECTED") return isLinked(p);
+    if (filter === "AVAILABLE") return p.status !== "COMING_SOON" && !isLinked(p);
+    if (filter === "SOON") return p.status === "COMING_SOON";
+    return true;
+  };
+  const statusCount = (filter: StatusFilter) => filteredProviders.filter((p) => matchesStatus(p, filter)).length;
+
+  const visibleProviders = filteredProviders.filter((p) => matchesStatus(p, statusFilter));
+  const groups = GROUP_ORDER.map((goal) => ({
+    goal,
+    items: visibleProviders.filter((p) => p.goal === goal).sort((a, b) => cardRank(a) - cardRank(b)),
+  })).filter((g) => g.items.length > 0);
+
+  const goalStats: GoalStat[] = GROUP_ORDER.map((goal) => {
+    const items = storeProviders.filter((p) => p.goal === goal);
+    const linked = items.filter(isLinked);
+    return {
+      goal,
+      label: GOAL_LABEL[goal],
+      total: items.length,
+      linked: linked.length,
+      linkedNames: linked.map((p) => p.name),
+      availableNames: items.filter((p) => p.status !== "COMING_SOON").map((p) => p.name),
+    };
+  }).filter((stat) => stat.total > 0);
+
+  /** Every connector whose real status needs the merchant, with the action its card would offer. */
+  const attentionItems: AttentionItem[] = storeProviders
+    .filter((p) => cardStatus(p).tone === "warn")
+    .map((p) => {
+      const status = cardStatus(p);
+      if (p.managed_at) {
+        return { providerId: p.id, name: p.name, status: status.label, actionLabel: "Open Payments", onAction: () => handleOpenConfigure(p) };
+      }
+      if (hasConnections(p.id)) {
+        return { providerId: p.id, name: p.name, status: status.label, actionLabel: "Reconnect", onAction: () => setManageProvider(p) };
+      }
+      return { providerId: p.id, name: p.name, status: status.label, actionLabel: "Fix", onAction: () => handleOpenConfigure(p) };
+    });
+
+  const pickGoal = (goal: StoreGoal | null) => {
+    setGoalFilter(goal);
+    setStatusFilter("ALL");
+  };
+
+  const clearFilters = () => {
+    setGoalFilter(null);
+    setStatusFilter("ALL");
+    setSearchQuery("");
+  };
 
   /** Pauses or resumes every connection of a provider (POST /api/v1/connectors/{id}/disable|enable), then reloads. */
   const setPaused = async (provider: ConnectorProviderDefinition, connectionIds: string[], pause: boolean) => {
@@ -642,14 +682,17 @@ export default function ConnectorPage() {
 
   if (isLoading && providers.length === 0) {
     return (
-      <div className={styles.container}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-          <LoadingSkeleton lines={2} height="60px" />
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "16px" }}>
-            <LoadingSkeleton lines={4} height="200px" />
-            <LoadingSkeleton lines={4} height="200px" />
-            <LoadingSkeleton lines={4} height="200px" />
-          </div>
+      <div className={ui.page} aria-busy="true">
+        <LoadingSkeleton lines={2} height="48px" />
+        <div className={ui.skeletonTiles}>
+          {GROUP_ORDER.concat("SELL_CHAT").map((goal, i) => (
+            <LoadingSkeleton key={`${goal}-${i}`} lines={3} height="124px" />
+          ))}
+        </div>
+        <div className={cardStyles.grid}>
+          <LoadingSkeleton lines={4} height="160px" />
+          <LoadingSkeleton lines={4} height="160px" />
+          <LoadingSkeleton lines={4} height="160px" />
         </div>
       </div>
     );
@@ -657,171 +700,122 @@ export default function ConnectorPage() {
 
   if (errorMessage && providers.length === 0) {
     return (
-      <div className={styles.container}>
-        <ErrorState
-          title="Failed to Load Connectors Hub"
-          message={errorMessage}
-          onRetry={loadConnectors}
-        />
+      <div className={ui.page}>
+        <ErrorState title="Couldn't load connectors" message={errorMessage} onRetry={loadConnectors} />
       </div>
     );
   }
 
+  const filtersActive = goalFilter !== null || statusFilter !== "ALL" || searchQuery.trim() !== "";
+
   return (
-    <div className={styles.container}>
-      {/* Header Section */}
-      <div className={styles.headerSection}>
-        <div className={styles.titleArea}>
-          <div className={styles.titleRow}>
-            <span className={styles.titleIcon} aria-hidden="true">
-              <PlugZap size={22} />
-            </span>
-            <h1 className={styles.pageTitle}>Connectors</h1>
-          </div>
-          <p className={styles.pageSubtitle}>
-            Connect where you sell, how you get paid and who delivers. Each card shows what&apos;s really connected.
+    <div className={ui.page}>
+      <header className={ui.header}>
+        <div>
+          <h1 className={ui.title}>Connectors</h1>
+          <p className={ui.subtitle}>
+            Where you sell, how you get paid and who delivers. Every status comes from the live connection, never from a saved form alone.
           </p>
         </div>
-
-        <div className={styles.headerActions}>
-          <button
-            type="button"
-            onClick={loadConnectors}
-            className={styles.guideButton}
-            title="Refresh connectors"
-          >
-            <RefreshCw size={14} /> Refresh
+        <div className={ui.actions}>
+          <button type="button" onClick={loadConnectors} className={ui.ghostButton} disabled={isLoading} title="Check every connector again">
+            <RefreshCw size={14} className={isLoading ? ui.spin : undefined} aria-hidden="true" />
+            {isLoading ? "Refreshing…" : "Refresh"}
           </button>
         </div>
-      </div>
+      </header>
 
       {metaError && (
-        <p role="alert" className={styles.metaAlert}>
+        <p role="alert" className={ui.alert}>
           {metaError}
         </p>
       )}
 
-      {/* Summary strip: how much of the store is connected, per goal (from each card's real status) */}
-      <div className={styles.summaryBar}>
-        <div className={styles.summaryMain}>
-          <span className={styles.summaryValue}>
-            {linkedTotal}
-            <span className={styles.summaryOf}>/{storeProviders.length}</span>
-          </span>
-          <div className={styles.summaryMeta}>
-            <span className={styles.summaryLabel}>
-              Connected{needsAttention > 0 ? ` · ${needsAttention} need${needsAttention === 1 ? "s" : ""} attention` : ""}
-            </span>
-            <div
-              className={styles.summaryTrack}
-              role="progressbar"
-              aria-label="Connectors connected"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={linkedPct}
-            >
-              <span className={styles.summaryFill} style={{ width: `${linkedPct}%` }} />
-            </div>
-          </div>
-        </div>
-        <ul className={styles.summaryChips}>
-          {GROUP_ORDER.map((goal) => {
-            const items = storeProviders.filter((p) => p.goal === goal);
-            if (items.length === 0) return null;
-            const linked = items.filter(isLinked).length;
-            return (
-              <li key={goal} className={`${styles.summaryChip} ${linked > 0 ? styles.summaryChipOn : ""}`}>
-                <span>{GOAL_LABEL[goal]}</span>
-                <strong>
-                  {linked}/{items.length}
-                </strong>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+      <GoalTiles
+        stats={goalStats}
+        linkedTotal={linkedTotal}
+        total={storeProviders.length}
+        attention={needsAttention}
+        active={goalFilter}
+        onPick={pickGoal}
+      />
 
-      {/* Controls Bar: Tabs & Search */}
-      <div className={styles.controlsBar}>
-        <div className={styles.tabsList} role="tablist">
-          <button
-            type="button"
-            className={`${styles.tabButton} ${activeCategory === "ALL" ? styles.activeTab : ""}`}
-            onClick={() => setActiveCategory("ALL")}
-          >
-            All
-            <span className={styles.tabBadge}>{storeProviders.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.tabButton} ${activeCategory === "SOCIAL_ADS" ? styles.activeTab : ""}`}
-            onClick={() => setActiveCategory("SOCIAL_ADS")}
-          >
-            {GOAL_LABEL.SELL_CHAT}
-            <span className={styles.tabBadge}>{providers.filter((p) => p.goal === "SELL_CHAT").length}</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.tabButton} ${activeCategory === "PAYMENTS" ? styles.activeTab : ""}`}
-            onClick={() => setActiveCategory("PAYMENTS")}
-          >
-            {GOAL_LABEL.GET_PAID}
-            <span className={styles.tabBadge}>{providers.filter((p) => p.goal === "GET_PAID").length}</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.tabButton} ${activeCategory === "LOGISTICS" ? styles.activeTab : ""}`}
-            onClick={() => setActiveCategory("LOGISTICS")}
-          >
-            {GOAL_LABEL.DELIVER}
-            <span className={styles.tabBadge}>{providers.filter((p) => p.goal === "DELIVER").length}</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.tabButton} ${activeCategory === "GOOGLE_ADS" ? styles.activeTab : ""}`}
-            onClick={() => setActiveCategory("GOOGLE_ADS")}
-          >
-            {GOAL_LABEL.ADS}
-            <span className={styles.tabBadge}>{providers.filter((p) => p.goal === "ADS").length}</span>
-          </button>
+      {(attentionItems.length > 0 || goalStats.some((g) => g.goal !== "ADS" && g.linked === 0)) && (
+        <div className={ui.panels}>
+          <AttentionPanel items={attentionItems} />
+          <SetupSteps stats={goalStats} onPick={pickGoal} />
         </div>
+      )}
 
-        <div className={styles.searchBox}>
-          <Search size={16} style={{ color: "var(--color-text-muted)" }} />
-          <input
-            type="text"
-            className={styles.searchInput}
-            placeholder="Search channel, courier or gateway..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-          {searchQuery && (
+      <div className={ui.toolbar}>
+        <div className={ui.tabs} role="tablist" aria-label="Filter by status">
+          {STATUS_TABS.map((tab) => (
             <button
+              key={tab.id}
               type="button"
-              onClick={() => setSearchQuery("")}
-              style={{ background: "transparent", border: "none", cursor: "pointer", padding: "2px" }}
+              role="tab"
+              aria-selected={statusFilter === tab.id}
+              className={ui.tab}
+              onClick={() => setStatusFilter(tab.id)}
             >
-              <X size={14} style={{ color: "var(--color-text-muted)" }} />
+              {tab.label}
+              <span className={ui.tabCount}>{statusCount(tab.id)}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className={ui.toolsRight}>
+          {goalFilter && (
+            <button type="button" className={ui.filterChip} onClick={() => setGoalFilter(null)} aria-label={`Show every goal, not only ${GOAL_LABEL[goalFilter]}`}>
+              {GOAL_LABEL[goalFilter]} <X size={13} aria-hidden="true" />
             </button>
           )}
+          <label className={ui.search}>
+            <Search size={15} aria-hidden="true" />
+            <input
+              type="search"
+              className={ui.searchInput}
+              placeholder="Search channel, courier or gateway"
+              aria-label="Search connectors"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <button type="button" className={ui.clear} onClick={() => setSearchQuery("")} aria-label="Clear search">
+                <X size={14} />
+              </button>
+            )}
+          </label>
         </div>
       </div>
 
-      {/* Connector cards: one grid, connected first */}
-      {orderedProviders.length === 0 ? (
-        <div className={styles.emptyState}>
+      {groups.length === 0 ? (
+        <div className={ui.empty}>
           <EmptyState
-            title="No connectors found"
-            description={`Nothing matched "${searchQuery}". Try another tab or clear the search.`}
-            actionText="Clear search"
-            onAction={() => {
-              setSearchQuery("");
-              setActiveCategory("ALL");
-            }}
+            title="No connectors match"
+            description={
+              searchQuery.trim() ? `Nothing matched "${searchQuery.trim()}" with these filters.` : "Nothing is in this view yet."
+            }
+            actionText={filtersActive ? "Clear filters" : undefined}
+            onAction={filtersActive ? clearFilters : undefined}
           />
         </div>
       ) : (
-        <div className={cardStyles.grid}>{orderedProviders.map(renderCard)}</div>
+        <div className={ui.groups}>
+          {groups.map((group) => (
+            <section key={group.goal} className={cardStyles.group} aria-labelledby={`goal-${group.goal}`}>
+              <div className={ui.groupHead}>
+                <h2 id={`goal-${group.goal}`} className={ui.groupTitle}>
+                  {GOAL_LABEL[group.goal]}
+                </h2>
+                <span className={ui.groupCount}>
+                  {group.items.filter(isLinked).length} of {group.items.length} connected
+                </span>
+              </div>
+              <div className={cardStyles.grid}>{group.items.map(renderCard)}</div>
+            </section>
+          ))}
+        </div>
       )}
 
       {/* Connection detail drawer (ADR-119 P6) */}

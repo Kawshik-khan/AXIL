@@ -1,6 +1,16 @@
 import { randomSuffix } from "@/lib/ids";
 import { db, UserRecord, TenantRecord, MembershipRecord } from "@/infrastructure/db";
-import { hashPassword, verifyPassword, signSessionToken, verifySessionToken, signWorkspaceMfaPendingToken, verifyWorkspaceMfaPendingToken } from "@/lib/security";
+import {
+  hashPassword,
+  verifyPassword,
+  signSessionToken,
+  verifySessionToken,
+  signWorkspaceMfaPendingToken,
+  verifyWorkspaceMfaPendingToken,
+  type MobileAccessPayload,
+  type SessionPayload,
+} from "@/lib/security";
+import { mobileSessionUsable } from "@/domains/auth/mobile-session-policy";
 import { AppError, AuthenticationError, ConflictError, ValidationError, UserSuspendedError, TenantSuspendedError, MembershipSuspendedError } from "@/lib/errors";
 import { RequestContext } from "@/lib/context";
 import { RbacService } from "@/domains/rbac/service";
@@ -37,6 +47,11 @@ export interface AuthResult {
 
 /** Outcome of the first sign-in step: a session, or a request for the authenticator code. */
 export type LoginStart = { mfa_required: false; result: AuthResult } | { mfa_required: true; mfa_token: string };
+
+/** Outcome of the password step without a session: the checked account, or a request for the authenticator code. */
+export type AuthenticatedLogin =
+  | { mfa_required: false; user: UserRecord; membership: MembershipRecord; tenant: TenantRecord; method: null }
+  | { mfa_required: true; mfa_token: string };
 
 export class AuthService {
   /**
@@ -145,6 +160,17 @@ export class AuthService {
    * only a 5-minute token that /api/v1/auth/mfa/verify exchanges for a session together with a valid code.
    */
   public static async startLogin(email: string, password: string, tenantId?: string): Promise<LoginStart> {
+    const checked = await AuthService.authenticatePassword(email, password, tenantId);
+    if (checked.mfa_required) return checked;
+    return { mfa_required: false, result: await AuthService.issueSession(checked.user, checked.membership, checked.tenant, null) };
+  }
+
+  /**
+   * The password step shared by the web and mobile sign-in (ADR-130). Issues nothing: either the authenticator is
+   * still needed (a 5-minute pending token), or the checked account, membership and workspace for the caller to start
+   * its own kind of session with `recordLogin`.
+   */
+  public static async authenticatePassword(email: string, password: string, tenantId?: string): Promise<AuthenticatedLogin> {
     const { user, membership, tenant } = await AuthService.checkCredentials(email, password, tenantId);
     if (WorkspaceMfaService.isEnrolled(user.id)) {
       return {
@@ -152,7 +178,7 @@ export class AuthService {
         mfa_token: await signWorkspaceMfaPendingToken(user.id, tenant.id, user.session_version ?? 1),
       };
     }
-    return { mfa_required: false, result: await AuthService.issueSession(user, membership, tenant, null) };
+    return { mfa_required: false, user, membership, tenant, method: null };
   }
 
   /**
@@ -161,6 +187,15 @@ export class AuthService {
    * account, membership or workspace may have changed in the meantime.
    */
   public static async completeMfaLogin(mfaToken: string, code: string): Promise<AuthResult> {
+    const { user, membership, tenant, method } = await AuthService.authenticateMfa(mfaToken, code);
+    return AuthService.issueSession(user, membership, tenant, method);
+  }
+
+  /** The authenticator step shared by the web and mobile sign-in. Issues nothing (see authenticatePassword). */
+  public static async authenticateMfa(
+    mfaToken: string,
+    code: string
+  ): Promise<{ user: UserRecord; membership: MembershipRecord; tenant: TenantRecord; method: MfaMethod }> {
     const pending = await verifyWorkspaceMfaPendingToken(mfaToken);
     if (!pending) {
       throw new AppError("MFA_TOKEN_INVALID", "Sign-in expired. Enter your email and password again.", 401);
@@ -180,7 +215,7 @@ export class AuthService {
     if (!method) {
       throw new AppError("INVALID_MFA_CODE", "The authenticator code is not valid.", 401);
     }
-    return AuthService.issueSession(user, membership, tenant, method);
+    return { user, membership, tenant, method };
   }
 
   /** Password, account, membership and workspace checks shared by both sign-in paths. Issues nothing. */
@@ -240,18 +275,7 @@ export class AuthService {
     tenant: TenantRecord,
     mfaMethod: MfaMethod | null
   ): Promise<AuthResult> {
-    // Update last login
-    db.updateUser(user.id, { last_login_at: new Date().toISOString() });
-
-    // Audit log
-    AuditService.log({
-      tenantId: tenant.id,
-      actorUserId: user.id,
-      action: "USER_LOGIN",
-      resourceType: "session",
-      resourceId: user.id,
-      metadata: mfaMethod ? { role: activeMembership.role, mfa: mfaMethod } : { role: activeMembership.role },
-    });
+    AuthService.recordLogin(user, activeMembership, tenant, mfaMethod, "web");
 
     const token = await signSessionToken({
       userId: user.id,
@@ -270,24 +294,68 @@ export class AuthService {
     };
   }
 
+  /** Last sign-in time and the USER_LOGIN audit entry, for a web or mobile session. */
+  public static recordLogin(
+    user: UserRecord,
+    membership: MembershipRecord,
+    tenant: TenantRecord,
+    mfaMethod: MfaMethod | null,
+    channel: "web" | "mobile",
+    extra: Record<string, unknown> = {}
+  ): void {
+    db.updateUser(user.id, { last_login_at: new Date().toISOString() });
+    AuditService.log({
+      tenantId: tenant.id,
+      actorUserId: user.id,
+      action: "USER_LOGIN",
+      resourceType: "session",
+      resourceId: user.id,
+      metadata: {
+        role: membership.role,
+        ...(mfaMethod ? { mfa: mfaMethod } : {}),
+        ...(channel === "mobile" ? { channel, ...extra } : {}),
+      },
+    });
+  }
+
   public static async resolveRequestContext(token: string, requestId?: string): Promise<RequestContext> {
-    const payload = await verifySessionToken(token);
-    if (!payload) {
+    const claims = await verifySessionToken(token);
+    if (!claims) {
       throw new AuthenticationError("Session expired or invalid. Please sign in again.");
     }
+    return AuthService.contextFor(claims, requestId);
+  }
 
-    const user = db.findUserById(payload.userId);
+  /**
+   * A mobile app request (ADR-130): the access token was already verified by the caller (Authorization header only).
+   * Everything a web session checks is checked, and the phone's session must still be live, so signing a phone out
+   * stops its access token at once instead of when it expires.
+   */
+  public static async resolveMobileRequestContext(claims: MobileAccessPayload, requestId?: string): Promise<RequestContext> {
+    const context = AuthService.contextFor(claims, requestId);
+    const session = db.findMobileSession(claims.sid);
+    const membershipId = db.findMembership(claims.tenantId, claims.userId)?.id;
+    // A member removed and invited again has a new membership: the phone they had before stays signed out
+    if (!mobileSessionUsable(session, claims.userId, claims.tenantId, claims.sv ?? 1) || session.membership_id !== membershipId) {
+      throw new AuthenticationError("This phone was signed out. Please sign in again.");
+    }
+    context.mobileSessionId = claims.sid;
+    return context;
+  }
+
+  private static contextFor(claims: SessionPayload, requestId?: string): RequestContext {
+    const user = db.findUserById(claims.userId);
     if (!user) {
       throw new AuthenticationError("User associated with session does not exist.");
     }
     if (user.status !== "ACTIVE") {
       throw new UserSuspendedError();
     }
-    if ((payload.sv ?? 1) !== (user.session_version ?? 1)) {
+    if ((claims.sv ?? 1) !== (user.session_version ?? 1)) {
       throw new AuthenticationError("This session was signed out. Please sign in again.");
     }
 
-    const tenant = db.findTenantById(payload.tenantId);
+    const tenant = db.findTenantById(claims.tenantId);
     if (!tenant) {
       throw new AuthenticationError("Workspace associated with session does not exist.");
     }
@@ -296,7 +364,7 @@ export class AuthService {
     }
 
     // Only a real membership grants workspace access; platform operators no longer map to OWNER (audit M10).
-    const membership = db.findMembership(payload.tenantId, payload.userId);
+    const membership = db.findMembership(claims.tenantId, claims.userId);
     if (!membership) {
       throw new AuthenticationError("User is no longer a member of this workspace.");
     }

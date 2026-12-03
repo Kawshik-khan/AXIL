@@ -1,20 +1,27 @@
 /**
- * Event alerts for the shop owner (ADR-127): a customer chat handed to a person, a high-value order, a failed online
- * payment. Outbox pattern: `enqueue` runs inside the event's own unit of work (so an alert exists exactly when its
+ * Owner alerts (ADR-127, ADR-132): events (a customer chat handed to a person, a high-value order, a failed online
+ * payment) and the scheduled ones (daily summary, low stock, failed deliveries, weekly COD). Outbox pattern: `enqueue` runs inside the event's own unit of work (so an alert exists exactly when its
  * event was committed, once per dedupe key) and does no network call; the background worker delivers due alerts.
  *
- * - Only for workspaces that switched the alert on and have a linked chat whose linker may still see the shop.
+ * - Only for workspaces that switched the alert on and have someone to tell: a linked Telegram chat whose linker may
+ *   still see the shop, or a person signed in to the mobile app who may see that alert. Stored alerts are also the
+ *   app's alert list (ADR-132), shown to whoever may see each one.
  * - Quiet hours (shop timezone) defer delivery to the end of the quiet window.
- * - An alert is sent at most once: a worker claims it (SENDING) before calling Telegram, and an alert left SENDING by a
- *   crashed worker is marked FAILED, never re-sent (Telegram may already have it).
+ * - An alert is sent at most once: a worker claims it (SENDING) before calling Telegram or the push service, and an
+ *   alert left SENDING by a crashed worker is marked FAILED, never re-sent (a channel may already have it). Its status
+ *   is SENT when any channel delivered it; `channels` says what each one did.
  * - Texts carry no customer names or phone numbers (a linked chat may be a group).
  */
 import { randomUUID } from "crypto";
 import { db } from "@/infrastructure/db";
 import { logger } from "@/lib/logger";
-import type { EventAlertKey, OwnerAssistantSettings } from "@/types/notifications";
+import type { NotificationAlertKey, OwnerAssistantSettings } from "@/types/notifications";
 import type { OwnerAlertRecord } from "@/types/owner-assistant";
 import { NotificationService, assistantSettingsOf } from "./notification.service";
+import { PushService, type PushDispatchResult } from "./push.service";
+import { hasAppReader } from "./alert-access";
+import { PlatformSafetyService } from "@/domains/platform/services/platform-safety.service";
+import type { NotificationDeliveryResult } from "@/types/notifications";
 
 const HOUR_MS = 3_600_000;
 /** A claim older than this is a worker that died mid-send. */
@@ -31,6 +38,11 @@ function inQuietHours(hour: number, q: OwnerAssistantSettings["quiet_hours"]): b
 }
 
 /** When an alert raised at `now` may be delivered: now, or the first full hour after quiet hours end. */
+/** Active and not paused by the platform (a tenant or the global kill switch). */
+function workspaceOpen(tenantId: string): boolean {
+  return db.findTenantById(tenantId)?.status === "ACTIVE" && !PlatformSafetyService.isExecutionBlocked("TENANT", tenantId);
+}
+
 export function deliverAfter(timeZone: string, quiet: OwnerAssistantSettings["quiet_hours"], now = Date.now()): string {
   if (!inQuietHours(localHour(timeZone, now), quiet)) return new Date(now).toISOString();
   const nextHour = Math.ceil((now + 1) / HOUR_MS) * HOUR_MS;
@@ -46,9 +58,20 @@ export class OwnerAlertService {
    * Queues an alert for delivery if the workspace wants it. Synchronous and local: call it inside the unit that commits
    * the event. Returns the stored alert, or null when the workspace doesn't want it (or it was already queued).
    */
-  public static enqueue(tenantId: string, alertKey: EventAlertKey, text: string, dedupeKey: string): OwnerAlertRecord | null {
+  public static enqueue(tenantId: string, alertKey: NotificationAlertKey, text: string, dedupeKey: string): OwnerAlertRecord | null {
+    const outcome = OwnerAlertService.queue(tenantId, alertKey, text, dedupeKey);
+    return outcome.status === "QUEUED" ? outcome.alert : null;
+  }
+
+  /** enqueue, saying what happened: queued, already queued for this key, not wanted, or failed (logged). */
+  public static queue(
+    tenantId: string,
+    alertKey: NotificationAlertKey,
+    text: string,
+    dedupeKey: string
+  ): { status: "QUEUED"; alert: OwnerAlertRecord } | { status: "DUPLICATE" | "NOT_WANTED" | "FAILED" } {
     try {
-      if (!NotificationService.wants(tenantId, alertKey)) return null;
+      if (!OwnerAlertService.wants(tenantId, alertKey)) return { status: "NOT_WANTED" };
       const tenant = db.findTenantById(tenantId);
       const settings = assistantSettingsOf(db.findNotificationSettings(tenantId));
       const now = new Date().toISOString();
@@ -63,12 +86,18 @@ export class OwnerAlertService {
         attempts: 0,
         created_at: now,
       });
-      return created ? alert : null;
+      return created ? { status: "QUEUED", alert } : { status: "DUPLICATE" };
     } catch (err) {
       // An alert must never make the business event fail
       logger.warn("owner_alerts.enqueue_failed", { tenant_id: tenantId, alert: alertKey, error: (err as Error).name });
-      return null;
+      return { status: "FAILED" };
     }
+  }
+
+  /** An active, unpaused workspace that has it switched on and someone to tell (Telegram, or the app). */
+  public static wants(tenantId: string, alertKey: NotificationAlertKey): boolean {
+    if (!workspaceOpen(tenantId)) return false;
+    return NotificationService.wants(tenantId, alertKey) || (NotificationService.alertEnabled(tenantId, alertKey) && hasAppReader(tenantId, alertKey));
   }
 
   /** The workspace's high-value order threshold in BDT. */
@@ -89,7 +118,8 @@ export class OwnerAlertService {
         for (const a of stale) {
           const current = db.findOwnerAlert(a.tenant_id, a.id);
           if (current?.status !== "SENDING") continue;
-          db.updateOwnerAlert(a.tenant_id, a.id, { status: "FAILED", reason: "Delivery was interrupted; not re-sent in case Telegram already has it." });
+          db.updateOwnerAlert(a.tenant_id, a.id, { status: "FAILED", reason: "Delivery was interrupted; not re-sent in case it already arrived." });
+          PushService.abandonDeliveries(current);
           stats.abandoned++;
         }
       }, () => true);
@@ -105,13 +135,33 @@ export class OwnerAlertService {
         .catch(() => undefined); // another server claimed it first
       if (!claimed) continue;
 
-      const result = await NotificationService.deliver(claimed.tenant_id, claimed.alert_key as EventAlertKey, claimed.text);
+      // Checked again when sending (tenant-isolation §5): the workspace may have been suspended or paused while the
+      // alert waited (quiet hours can hold one for most of a day)
+      if (!workspaceOpen(claimed.tenant_id)) {
+        await db
+          .unit(async () => {
+            db.updateOwnerAlert(claimed.tenant_id, claimed.id, { status: "NOT_SENT", reason: "The workspace is suspended or paused.", claimed_at: undefined });
+          }, () => true)
+          .catch((err: unknown) => logger.warn("owner_alerts.record_failed", { error: (err as Error).name }));
+        stats.not_sent++;
+        continue;
+      }
+
+      const telegram = NotificationService.telegramConnected(claimed.tenant_id)
+        ? await NotificationService.deliver(claimed.tenant_id, claimed.alert_key as NotificationAlertKey, claimed.text)
+        : undefined;
+      const push = await PushService.deliverAlert(claimed, now);
+      const result = combineChannels(telegram, push);
       await db
         .unit(async () => {
           db.updateOwnerAlert(claimed.tenant_id, claimed.id, {
             status: result.status,
             reason: result.reason,
             claimed_at: undefined,
+            channels: {
+              ...(telegram ? { telegram } : {}),
+              ...(push.recipients ? { push: { sent: push.sent, not_sent: push.not_sent, failed: push.failed, ...(push.reason ? { reason: push.reason } : {}) } } : {}),
+            },
             ...(result.status === "SENT" ? { sent_at: new Date().toISOString() } : {}),
           });
         }, () => true)
@@ -122,4 +172,21 @@ export class OwnerAlertService {
     }
     return stats;
   }
+}
+
+/**
+ * One status for the alert from its channels: SENT when any channel delivered it, FAILED when one failed and none
+ * delivered, NOT_SENT otherwise (nowhere to send, or not set up). Never SENT for a simulated or skipped channel.
+ */
+export function combineChannels(telegram: NotificationDeliveryResult | undefined, push: PushDispatchResult): NotificationDeliveryResult {
+  const reasons = [
+    telegram && telegram.status !== "SENT" ? telegram.reason : undefined,
+    push.recipients && push.sent < push.recipients ? push.reason : undefined,
+  ].filter((r): r is string => Boolean(r));
+  if (telegram?.status === "SENT" || push.sent > 0) return { status: "SENT", ...(reasons.length ? { reason: reasons.join(" ") } : {}) };
+  if (!telegram && !push.recipients) {
+    return { status: "NOT_SENT", reason: push.reason ?? "Nowhere to send it: no Telegram chat and no phone with the app." };
+  }
+  if (telegram?.status === "FAILED" || push.failed > 0) return { status: "FAILED", reason: reasons.join(" ") || "Delivery failed." };
+  return { status: "NOT_SENT", reason: reasons.join(" ") || "Not sent." };
 }

@@ -2364,3 +2364,234 @@ gateway secrets in the server environment.
 ### Consequences
 - A lost IPN no longer means a paid workspace stays locked, once an operator runs the check. No schedule runs it yet.
 - Stub-tested only, like the rest of ADR-123: the Transaction Query API has not been called against SSLCommerz.
+
+## ADR-130: Mobile App Sessions (Access Token + Rotating Refresh Token)
+
+**Date:** 2026-11-30 · **Status:** Accepted
+
+### Context
+An owner app (React Native + Expo) is planned: overview, Ask your shop, alerts, approvals, scheduled reports. The web
+session is a 7-day JWT in an httpOnly cookie, and the only revocation is "sign out everywhere" (session_version bump).
+A phone needs to stay signed in for weeks, be signed out on its own when lost, and never rely on a cookie.
+
+### Decision
+- **Two tokens.** Sign-in returns a 15-minute access token (audience `commerceos:mobile`, claims as the web session
+  plus `sid`) and a refresh token `mse_<24 hex>.<48 base64url>`. The access token is honoured only from the
+  `Authorization: Bearer` header (`resolveCallerContext`), never from the cookie, and on every request its session must
+  still be live (`mobileSessionUsable`): revoking a phone stops it at once, not in 15 minutes.
+- **Same checks as the web.** `AuthService.authenticatePassword` / `authenticateMfa` hold the password and authenticator
+  steps and issue nothing; the web (cookie) and mobile (tokens) paths start their own session from them. Sign-in uses the
+  web's per-account rate-limit keys, so the web and app share one guessing budget. Audited as `USER_LOGIN` with
+  `channel: "mobile"`.
+- **One record per phone** (`mobile_sessions`, a JSONB document collection, so no migration): device name, platform,
+  app version, the membership it signed in with, a random `secret_seed`, a `generation` counter, the session_version
+  at sign-in, 30-day idle and 90-day absolute expiry. The refresh token is `mse_<id>.<generation>.<secret>` where the
+  secret is `keyedDigest("mobile-refresh", id:generation:seed)` (HMAC with a key derived from
+  CREDENTIALS_ENCRYPTION_KEY), so no secret is stored and a genuine token of any earlier generation can be recognised.
+  Trade-off: a copy of the database together with that key could mint refresh tokens (the key alone already protects
+  every stored credential). At most 10 live phones per user per workspace; the least recently used is ended
+  (`REPLACED`, audited).
+- **Rotation with reuse detection.** Every refresh moves to the next generation and re-checks user, membership (the
+  same membership record: a member removed and invited again stays signed out, `ACCESS_REMOVED`), workspace and
+  session_version. A genuine token of an earlier generation presented again, however old, ends the session
+  (`REFRESH_REUSE`, audited `MOBILE_SESSION_REUSE_DETECTED`; both kept with `keepEvenIfRequestFails` although the
+  response is 401). The generation replaced in the last 30 seconds answers 409 `REFRESH_IN_PROGRESS` instead, so two
+  refresh calls racing on one phone don't sign it out. A token that isn't genuine gets the same plain 401 whether or not
+  the session exists or has ended, and ends nothing; only such refused attempts are counted per session (30 per 15
+  minutes), so someone who knows a session id can't use up the real phone's allowance.
+- **Signing out.** `POST /auth/mobile/logout` (this phone), `DELETE /auth/mobile/sessions/{id}` (one of the caller's
+  own phones in this workspace; anything else 404), "sign out everywhere" (also marks phones revoked). Like
+  revoke-all, these act on the caller's own sessions and need no permission: an exception to "every mutation calls
+  `assertCan`" that applies only to routes ending the caller's own sessions. They also stay usable while the platform
+  has the workspace paused (kill switch), so a pause never keeps a lost phone signed in.
+- Ended sessions are purged 30 days after they end (RetentionService).
+
+### Consequences
+- The app can be built against `/api/v1` as it is: every route already takes the Bearer header.
+- A role change applies to the next request (the context reads the membership each time); a password change does not
+  end phones unless the user also signs out everywhere (same as the web today).
+- Push devices (plan phase 2) will hang off `mobile_sessions`, so signing a phone out can also stop its push.
+- Not yet exercised against a running server by `scripts/smoke-security.mjs`; no app exists yet.
+
+## ADR-131: Push Notifications to the Mobile App (Expo)
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+Owner alerts (ADR-127) go only to one Telegram chat per workspace. The owner app (ADR-130) should get them as push
+notifications, on each signed-in phone, for the people allowed to see them, and Telegram becomes an optional backup.
+
+### Decision
+- **Provider: Expo push service** (wraps FCM and APNs; no Firebase project or Apple key handled here). Sending needs
+  `EXPO_ACCESS_TOKEN`; without it every recipient gets a `NOT_SENT` delivery ("Push isn't set up on this server") and
+  nothing is called. Calls go through `outboundRequest`.
+- **Devices.** `POST /api/v1/notifications/devices` registers the Expo token of the phone making the request; only a
+  request with a mobile session can register, and the user and workspace come from that session (`push_devices`, token
+  encrypted, keyed digest for lookup). A token registered again by another session moves there (the old registration
+  is turned off, `MOVED`, audited `PUSH_DEVICE_MOVED` in the workspace it left). `GET/PATCH/DELETE /notifications/devices/current` read it, mute alerts on that phone, or
+  remove it. Like the session routes, these act only on the caller's own phone and need no permission. Signing a
+  phone out (any way) turns its push off.
+- **Recipients, decided when the alert is sent:** the workspace is active and still has the alert switched on (an
+  alert switched off while it waited in quiet hours isn't pushed), the device is enabled and not muted, the user is
+  active, the mobile session is live (same user, workspace, session_version, membership record), the membership isn't
+  suspended, and the role holds the permission the alert's data needs: `chat_escalated` → `social.conversation.read`, `new_order_high_value` → `orders.read`,
+  `payment_failed` → `payments.read`.
+- **Outbox.** An alert is queued when it's switched on and there is somewhere to send it: a linked Telegram chat or at
+  least one eligible phone. One worker claim sends to both channels; push deliveries (`push_deliveries`, one per alert
+  and phone) are committed `SENDING` before Expo is called, so a crash never leads to a second send (a stale claim marks
+  them FAILED). The alert's status is SENT when any channel delivered it; `channels` records each channel's result.
+- **Payload:** the alert's title, its text (already written without customer names or phone numbers) and
+  `{alert_id, alert_key, route}` for the app to open the right screen.
+- **Receipts.** A ticket only means Expo accepted the message. The `push-receipts` job (every 30 minutes) fetches
+  receipts for messages sent 15 minutes to a day ago and turns off phones Expo reports as `DeviceNotRegistered`.
+- Old deliveries are purged with the other owner-alert data (30 days), turned-off registrations 30 days after they
+  were turned off. A failure inside a delivery pass marks that alert's deliveries FAILED, never leaves them SENDING.
+
+### Consequences
+- Scheduled reports and the daily summary still go only to Telegram until they move into the outbox (plan phase 3).
+- Stub-tested only: Expo has not been called for real, and no app exists yet to receive a push.
+- Per-phone mutes exist; per-user quiet hours do not (the workspace's quiet hours apply).
+
+## ADR-132: Scheduled Alerts in the Outbox and the App's Alert List
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+After ADR-131 only the three event alerts reached phones; the daily summary, low stock, failed deliveries and weekly
+COD went straight to Telegram from the scheduled jobs, and the app had nowhere to show past alerts. The owner wants
+everything inside the app, with Telegram optional.
+
+### Decision
+- **One table of who may see what** (`src/domains/notifications/alert-access.ts`): each alert key needs the
+  permission for the data it summarises — `daily_summary` → `analytics.read`, `low_stock` → `inventory.read`,
+  `failed_deliveries` → `shipments.read`, `cod_weekly` → `payments.read`, `chat_escalated` →
+  `social.conversation.read`, `new_order_high_value` → `orders.read`, `payment_failed` → `payments.read`. Push, the
+  alert list and the decision to record an alert all use it.
+- **Scheduled alerts go through the outbox.** The four jobs choose shops as before (active, not paused, local hour)
+  but now queue one alert per key and period (`OwnerAlertService.enqueue`) instead of calling Telegram; the background
+  worker delivers it to Telegram and push like any other alert. A job result says `alert: "QUEUED"` (or `DUPLICATE`,
+  `NOT_WANTED`, `FAILED`), never whether it was sent; the alert record says that per channel. The failed-deliveries
+  text carries counts per courier, no tracking numbers (it is also listed in the app and shown on lock screens).
+- **When an alert is recorded:** the workspace is active and not paused, the alert is switched on, and there is
+  someone to tell — a linked Telegram chat, or a person signed in to the app whose role may see it
+  (`OwnerAlertService.wants`). A shop with neither is skipped, as before. The worker checks the workspace again when it
+  sends: an alert that waited (quiet hours) while the workspace was suspended or paused is recorded NOT_SENT.
+- **The alert list** (`GET /api/v1/notifications/alerts`, newest first, opaque `cursor` of time and id so alerts
+  sharing a time are never skipped, at most 50 a page, optional `type`) shows each person only the alerts their role may read, with title, text and the app screen to open; asking
+  for an unreadable type returns nothing. `GET /notifications/alerts/unread-count` (capped at 100) is the badge.
+  `POST /notifications/alerts/read {up_to?}` moves the caller's own read marker (`alert_read_markers`, one per person
+  and workspace) forward, never back and never past now (60 a minute); like the session routes it needs no permission.
+  The app sends the newest `created_at` it showed, so alerts that arrived since stay unread. The list
+  works for web sessions too.
+
+### Consequences
+- Stored alerts double as the app's history; they are purged after 30 days with the rest of the owner-alert data.
+- Quiet hours now also delay the scheduled alerts' Telegram and push delivery (the list shows them at once).
+- Stub-tested only, like ADR-131; no app exists yet.
+
+## ADR-133: Mobile Home, Needs-You and Config Endpoints
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+The owner app's first screen needs today's numbers and what is waiting on the owner in one call each, on a phone
+connection, with the same numbers the Owner Assistant gives, and an app needs to know when it is too old to keep using.
+
+### Decision
+- **`GET /api/v1/mobile/home`** (read-only, `Cache-Control: private, no-store`): sales today with the change against
+  the period before and a 24-hour revenue sparkline, pending orders, low stock (count, sold out, the item that runs out
+  first), unpaid COD, open customer chats, the top three "Needs you" items with the total, and the unread alert count.
+  The numbers come from the Owner Assistant's read tools (`runOwnerTool`), so Home and an assistant answer never
+  disagree. Each section needs the permission of its data (sales `analytics.read`, pending orders `orders.read`, low
+  stock `inventory.read`, COD `payments.read`, chats `social.conversation.read`); a section the role can't see is
+  `{ available: false, reason: "permission" }` and one that can't be read is `reason: "unavailable"`, so one missing
+  permission never fails the screen.
+- **`GET /api/v1/mobile/needs-you`** (`limit` up to 50): customer chats handed to a person (`support.read`, as the
+  hand-off queue, plus `social.conversation.read`; "reply" only with `social.message.send`), AI actions waiting for
+  approval and not expired (`ai.read`, as `/ai/approvals`; "approve"/"reject" only with `ai.manage`, and approving needs
+  step-up as on the decision route: `step_up_actions`), payment exceptions (`finance.read`, as `/operations/payments`;
+  `web_only`; a timeout the preview only detected gets the stable id `timeout_<payment id>` and the payment's time).
+  A malformed record makes Needs-you `unavailable` on Home instead of failing the screen. Home is limited to 60 calls a
+  minute per person. Most urgent first: chats by priority and reply-by
+  time, then approvals by expiry, then payments by severity. Items carry fixed titles, a short detail without customer
+  data, a deep link and the allowed actions.
+- **`GET /api/v1/mobile/config`** is public: API version, the oldest supported and newest app version
+  (`MOBILE_MIN_APP_VERSION`, `MOBILE_LATEST_APP_VERSION`, format 1.2.3, malformed values ignored, latest never below
+  the minimum) and whether push is set up (so the app doesn't ask for notification permission for nothing). No account
+  or shop data.
+
+### Consequences
+- The app needs three calls to open (config, home, alerts) and refreshes Home on pull-to-refresh; nothing is cached on
+  the server.
+- Stub-tested only; no app exists yet.
+
+## ADR-134: Scheduled Reports for One Person
+
+**Date:** 2026-12-01 · **Status:** Accepted
+
+### Context
+The owner app shows a "Reports" screen where a person picks a report, how often and when, and reads past ones. The
+workspace-wide daily summary (ADR-132) can't do that: it is one text for everyone who may see it, at a fixed hour.
+
+### Decision
+- **A schedule belongs to one person** (`report_schedules`): report type (`sales_summary`, `orders_delivery`,
+  `cod_payments`, `stock`), daily / weekly (weekday) / monthly (day 1–28, so every month has it), an hour in the shop's
+  timezone, whether to push a notice. Creating one, or changing or turning it on, needs the permission of that report's
+  data (`analytics.read`, `shipments.read`, `payments.read`, `inventory.read`, checked with `assertCan`); turning it off
+  or deleting it needs none (it only stops something). At most 10 per person. Routes:
+  `GET/POST /api/v1/reports/schedules`, `PATCH/DELETE /api/v1/reports/schedules/{id}`; anyone else's is 404.
+- **The `scheduled-reports` job** (hourly) builds due reports with the person's permissions at that moment
+  (`ownerPrincipalFor`). Someone who lost access gets nothing and the schedule turns itself off with a reason; a
+  suspended or paused workspace gets nothing this time and the schedule moves on. Figures come from the Owner
+  Assistant's read tools (the same numbers as Home and the assistant); optional parts the person can't see are null.
+  A daily report before noon covers yesterday, from noon on today so far; weekly the last 7 days; monthly last month.
+- **Reports** (`generated_reports`, one per schedule and run slot) are visible only to their person and only while they
+  may still see that type: `GET /api/v1/reports/generated` (cursor, a headline per report) and
+  `GET /api/v1/reports/generated/{id}`. Purged after 90 days.
+- **Push** goes only to that person's phones whose session may still see the data (`PushService.deliverToUser`, the
+  same once-only delivery as alerts, recorded under the report's id): "<Report> is ready" and a one-line headline.
+
+- **Robustness (security review):** one schedule can never stop the job for others (each runs in its own try; a
+  failing one moves a day on); a workspace time zone must be a real IANA zone when saved (tenant settings, platform
+  tenant create, business hours) and readers fall back to Asia/Dhaka; the job re-reads the schedule before saving, so a
+  report deleted, paused or changed meanwhile isn't stored or pushed; a "today" report that runs after the local day
+  changed reports that day as "yesterday"; a schedule remembers the membership it was made under, so a member removed
+  and invited again gets a stopped schedule; parts stored under a second permission (returns, sales by payment method)
+  are hidden when read without it; customer e-mail addresses in return reasons are masked like phone numbers.
+
+### Consequences
+- The workspace daily summary alert stays; a person who wants their own report schedules one.
+- No email or Telegram delivery for personal reports (Telegram chats are shared; email isn't built).
+- Stub-tested only; no app exists yet.
+
+## ADR-135: The Phone's List Screens (Orders, Low Stock, Inbox)
+
+**Date:** 2026-12-02 · **Status:** Accepted
+
+### Context
+The owner app's Orders, Low stock and Inbox screens need small, paged answers over a phone connection, with the same
+permissions and numbers as the web and the Owner Assistant. Most of it already existed; the plan's phase 6 closes the
+gaps rather than adding parallel endpoints.
+
+### Decision
+- **Orders** stay on `GET /api/v1/orders` (`orders.read`). Its query is now parsed: a page is 1–100 orders, with
+  out-of-range or non-numeric `limit`/`offset` clamped (never refused, never read as the whole table, as the
+  zero-hydration suite already required). `fields=summary` gives one light row per order — number, statuses, total,
+  customer name, district, source, time — without phone numbers, address lines, notes or items. Keyset paging
+  (`cursor`, empty for the first page) gives `next_cursor`.
+- **Low stock**: `GET /api/v1/mobile/low-stock` (`inventory.read`, up to 50) returns the Owner Assistant's low-stock
+  computation (`lowStockRows`, now shared): items at or below their reorder point or sold out, 30-day sales and days of
+  stock left, soonest to run out first, with the variant id for the app. The assistant's tool output is unchanged
+  except that it never carries ids.
+- **Inbox**: the app's tabs use the existing `GET /api/v1/social/conversations?view=inbox&queue=…` — "Waiting on you"
+  `NEEDS_PERSON`, "AI handling" `AGENT`, "Done" `DONE`, "All" `OPEN` — with its own permission
+  (`social.conversation.read`) and paging; nothing new was needed.
+
+### Consequences
+- Summary rows fill the customer's name with one tenant-scoped read of the page's customers (keyset pages return bare
+  orders). A search longer than 200 characters is cut, not refused; other filter values have length limits. An empty
+  `cursor=` now means keyset paging (no caller sent it before), a page above 100 is capped, and a repeated key takes its
+  last value.
+- Known gap, not new: keyset search on Postgres matches order number and notes, not the customer's name or phone; the
+  app should search with offset paging (no `cursor`) until that is fixed.
+- With phases 1–6 (ADR-130…135) the backend plan for the owner app is complete; the app itself is not built.
